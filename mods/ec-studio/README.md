@@ -14,7 +14,7 @@ A primeira linha é a régua `── ec-studio v<versão> ───`. Ela mostra
 - `/ec-projeto` imprime no chat o resumo da aba Projeto.
 - Quando uma aba falha, só ela mostra o erro: o cabeçalho, as outras abas e o rodapé continuam funcionando.
 
-Requisitos: `git`, `hx` (Helix), uma Nerd Font no terminal e, para o modal do Helix, o `herdr`. A aba Specs usa o `openspec`, a sub-aba Issues usa o `gh`, a sub-aba Manual usa o `python3` (3.9 ou mais novo) e o `xdg-open`, e a aba Testes usa o `python3` e o runner de testes do projeto.
+Requisitos: `git`, `hx` (Helix), uma Nerd Font no terminal e, para o modal do Helix, o `herdr`. A aba Specs usa o `openspec` (e, para `w` fora do herdr, o `setsid` e o `xdg-terminal-exec`), a sub-aba Issues usa o `gh`, a sub-aba Manual usa o `python3` (3.9 ou mais novo) e o `xdg-open`, e a aba Testes usa o `python3` e o runner de testes do projeto.
 
 ## Aba Arquivos
 
@@ -124,6 +124,7 @@ A aba acompanha as changes do OpenSpec do projeto e relê o estado a cada 8 segu
 
 As ações sobre a change escolhida, em Changes e Detalhe:
 - `x` pede a skill `openspec-apply-change`. Com uma dependência pendente, pede dois toques.
+- `w` (`executar em worktree`) implementa a change numa worktree própria, por uma sessão nova do Claude Code, e deixa a sua sessão livre. Veja [Executar em worktree](#executar-em-worktree).
 - `v` pede a revisão `ec-studio:review`.
 - `y` roda `openspec validate` e mostra a primeira falha.
 - `z` pede, em dois toques, a skill `openspec-archive-change`.
@@ -136,6 +137,19 @@ Os pedidos ao Claude vão como pedido seu. O vínculo com as issues vem do campo
 - a pasta sem OpenSpec, com `openspec init`.
 
 A sub-aba Issues continua acessível nesses casos.
+
+### Executar em worktree
+
+`w` cria a worktree do branch `feat/<change>` ao lado do repositório (`<repositório>-feat-<change>`) e abre nela uma sessão nova com o pedido da skill `openspec-apply-change`. O branch novo sai do último commit do branch atual; um que já existe é usado como está. A sessão nova para para revisão ao concluir as tarefas: não faz commit, push, PR nem merge. A sua pasta e o seu branch não mudam.
+
+- **Onde abre**: dentro do herdr, num painel à direita, sem tirar o foco do seu. Fora dele, numa janela do terminal padrão, que continua aberta quando a sua sessão termina. Fora do herdr só funciona no Linux, com o `setsid` e um `xdg-terminal-exec` que aceite `--dir`. Se faltar algo, o painel avisa e nada é criado.
+- **O que é copiado**: só a pasta da change, como está no disco, mesmo sem commit. Ela vai quando o branch é criado agora, quando a worktree não a tem ou quando uma cópia anterior ficou no meio; neste último caso a pasta que estava lá é guardada em `.git/ec-studio/`, e o aviso diz o caminho. Nos outros casos os artefatos da worktree ficam como estão. Se um branch antigo traz artefatos diferentes dos seus, o painel cria a worktree, avisa e não abre a sessão; `w` de novo usa os do branch.
+- **O que não vai junto**: outras mudanças locais, outras changes, skills e specs sem commit, arquivos ignorados como o `.env` e as dependências instaladas (`node_modules`, `vendor`).
+- **Dois toques**: `w` pede confirmação quando há dependência pendente ou quando a worktree já existe, porque pode haver uma sessão aberta nela. O painel não tem como saber.
+- **Confiança na pasta**: a sessão nova usa as permissões normais e pode perguntar se você confia na pasta antes de começar.
+- **Antes do merge**: se a change nunca teve commit, a cópia que ficou na sua pasta faz o git recusar o merge do branch, por arquivos não rastreados. Confira que a da worktree foi para o commit e então apague a sua cópia, ou faça commit dela antes.
+
+O painel diz `sessão pedida`: um erro depois que a janela abriu aparece nela, não aqui.
 
 ## Sub-aba Issues
 
@@ -434,6 +448,7 @@ Na sub-aba Segurança da aba Git:
 | Tecla | Faz |
 | --- | --- |
 | `x` | executa a change |
+| `w` | executa a change em outra worktree, numa sessão nova (dois toques com dependência pendente ou worktree já existente) |
 | `v` | revisa |
 | `y` | valida |
 | `z` | arquiva (dois toques) |

@@ -11,6 +11,8 @@ import { withoutLiteral } from './world.js'
 import { FIXTURES, HOSTS_TSV } from './fixtures/forge/fixtures.js'
 import { kindOf, whereOf } from '../hooks/forge/detect.js'
 import type { Run } from './fixtures/forge/fixtures.js'
+import { applyInTreeAsk } from '../hooks/spec/actions.js'
+import { launchClaude, lookTree } from '../hooks/spec/worktree.js'
 import { addIssue, issueFromIntent, issueIndex, parseIssues, planningFiles, toSave } from '../hooks/spec/parse.js'
 
 // The Specs tab (group 6 of port-ec-studio-claude-code): sub-tabs, the
@@ -52,7 +54,7 @@ type World = {
   /** Answers a command line ahead of the defaults: [stdout, exit]. */
   answer?: (line: string) => readonly [string, number] | undefined
   /** Answers an argv ahead of everything, stdout and stderr apart (change git-providers); throws for a CLI not there. */
-  answerRan?: (argv: readonly string[]) => { exitCode: number; stdout: string; stderr: string } | undefined
+  answerRan?: (argv: readonly string[], cwd: string) => { exitCode: number; stdout: string; stderr: string } | undefined
   validate: string
   ran: string[][]
   /** The argv as the pane ran them, --literal-pathspecs and all. */
@@ -107,6 +109,8 @@ type World = {
   manualIssues: { number: number; state: string; body: string }[]
   manualListFails?: string
   manualGate?: Promise<void>
+  /** HERDR_PANE_ID; undefined: outside herdr. */
+  herdrPane?: string
   /** The labels each `gh issue create` got. */
   createdLabels: string[][]
 }
@@ -213,7 +217,9 @@ const world = (on: On): World => {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.cwd', () => ({ value: ROOT }))
   on('session.id', () => ({ value: 'sess-1' }))
-  on('env.get', (_, e) => ({ value: ((e as { name?: string }).name === 'XDG_RUNTIME_DIR' ? '/run/user/1000' : undefined) as never }))
+  on('env.get', (_, e) => ({
+    value: ((e as { name?: string }).name === 'XDG_RUNTIME_DIR' ? '/run/user/1000' : (e as { name?: string }).name === 'HERDR_PANE_ID' ? w.herdrPane : undefined) as never,
+  }))
   w.clock = mock.clock(on, { now: 1_800_000_000_000 })
   // Helix outside herdr: the terminal's child ends at once, the file as the editor left it.
   on('process.spawn', async function* (_, e) {
@@ -258,7 +264,7 @@ const world = (on: On): World => {
     const done = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: exitCode === 0 ? '' : stdout } as never })
 
     if (argv[0] === 'openspec' && w.openspec === 'missing') throw new Error('spawn openspec ENOENT')
-    const ran = w.answerRan?.(argv)
+    const ran = w.answerRan?.(argv, String((e as { cwd?: string }).cwd ?? (e as { init?: { cwd?: string } }).init?.cwd ?? ''))
     if (ran !== undefined) return { value: ran as never }
     const own = w.answer?.(line)
     if (own !== undefined) return done(own[0], own[1])
@@ -579,6 +585,431 @@ test('b: feat/<change> made from the current branch; an existing one switched to
   await ui.press({ key: 'refresh' })
   await ui.press({ key: 'key-branch' })
   expect(w.toasts.some(one => one.includes('would be overwritten by checkout'))).toBe(true)
+  await ui.unmount()
+})
+
+// ── w: the change in a worktree of its own (change run-change-in-worktree) ───
+// The loader runs no process: a small disk answers git, cp, mv and the rest by
+// path. The same flow on a real git is in scripts/check-apply-tree.mts.
+
+const TREE = `${ROOT}-feat-add-export`
+const TREE_EXPORT = `${TREE}/openspec/changes/add-export`
+const KEEP = `${ROOT}/.git/ec-studio`
+const MARK = `${KEEP}/preparo-add-export`
+const PLACE_ASK =
+  'Use a skill openspec-apply-change para implementar a change "add-export". Você está na worktree desta change. Ao concluir as tarefas, pare para revisão: não faça commit, push, PR nem merge.'
+
+type Disk = {
+  /** The worktrees git lists besides the main one, and the branch open in the main one. */
+  trees: { path: string; branch: string }[]
+  main: string
+  /** The session's worktree (`--show-toplevel`). */
+  top: string
+  /** What the branch brings: a new worktree of an old branch has the change's folder. */
+  hasFolder: boolean
+  diff: number
+  /** Answers a line ahead of the disk: [stdout or stderr, exit]. */
+  on?: (line: string) => readonly [string, number] | undefined
+  /** `--show-prefix` of the change's folder; '-' for outside the repository. */
+  prefix: string
+  specPrefix: string
+}
+
+const treeWorld = (on: On, change: Partial<Disk> = {}) => {
+  const w = world(on)
+  const disk: Disk = { trees: [], main: 'main', top: ROOT, hasFolder: false, diff: 0, prefix: 'openspec/changes/add-export/', specPrefix: '', ...change }
+  // No dependency pending: one press is enough.
+  w.files.set(`${EXPORT}/INTENT.md`, intentOf('Exportar.', 'depends_on: []'))
+  w.files.set(EXPORT, 'dir')
+  for (const tree of disk.trees) w.files.set(tree.path, 'dir')
+  const under = (path: string) => [...w.files.keys()].filter(one => one === path || one.startsWith(`${path}/`))
+  const say = (stdout = '', exitCode = 0) => ({ exitCode, stdout: exitCode === 0 ? stdout : '', stderr: exitCode === 0 ? '' : stdout })
+  w.answerRan = (argv, cwd) => {
+    const line = argv.join(' ')
+    const own = disk.on?.(line)
+    if (own !== undefined) return say(own[0], own[1])
+    if (line === 'git rev-parse --show-toplevel') return say(`${disk.top}\n`)
+    if (line === 'git rev-parse --git-common-dir') return say(disk.top === ROOT ? '.git\n' : `${ROOT}/.git\n`)
+    if (line === 'git rev-parse --show-toplevel --show-prefix') {
+      const prefix = cwd === EXPORT ? disk.prefix : disk.specPrefix
+
+      return prefix === '-' ? say('fatal: not a git repository', 128) : say(`${disk.top}\n${prefix}\n`)
+    }
+    if (line === 'git worktree list --porcelain') {
+      return say([{ path: ROOT, branch: disk.main }, ...disk.trees].map(one => `worktree ${one.path}\nHEAD abc\nbranch refs/heads/${one.branch}\n`).join('\n'))
+    }
+    if (line.startsWith('git worktree add')) {
+      disk.trees.push({ path: TREE, branch: 'feat/add-export' })
+      w.branches = [...new Set([...w.branches, 'feat/add-export'])]
+      w.files.set(TREE, 'dir')
+      if (disk.hasFolder) w.files.set(TREE_EXPORT, 'do commit')
+
+      return say()
+    }
+    if (argv[0] === 'touch') w.files.set(argv[1] ?? '', '')
+    if (argv[0] === 'rm') for (const path of under(argv[2] ?? '')) w.files.delete(path)
+    if (argv[0] === 'cp') w.files.set(argv[3] ?? '', 'cópia')
+    if (argv[0] === 'mv') {
+      w.files.set(argv[2] ?? '', w.files.get(argv[1] ?? '') ?? '')
+      for (const path of under(argv[1] ?? '')) w.files.delete(path)
+    }
+    if (argv[0] === 'diff') return say('', disk.diff)
+    if (line.startsWith('openspec status --change')) return say('{}')
+    if (line.startsWith('herdr pane split')) return say('{"result":{"pane":{"pane_id":"w1:p9"}}}')
+
+    return ['touch', 'rm', 'cp', 'mv', 'mkdir', 'claude', 'herdr', 'setsid', 'xdg-terminal-exec', 'sh'].includes(argv[0] ?? '') ? say() : undefined
+  }
+
+  return { w, disk }
+}
+
+const linesOf = (w: World): string[] => w.ran.map(argv => argv.join(' '))
+/** The lines of the flow that write, or that open a session. */
+const actsOf = (w: World): string[] =>
+  linesOf(w).filter(line => /^(git worktree add|git switch|mkdir|touch|cp|mv|rm|sh|herdr pane (split|run|close)) /.test(line))
+const sessionsOf = (w: World): string[] => linesOf(w).filter(line => /^(sh -c|herdr pane run)/.test(line))
+/** The last toasts together: the reason, the worktree's path and the folder set aside have one each. */
+const last = (w: World): string => w.toasts.slice(-3).join('\n')
+const THERE = { trees: [{ path: TREE, branch: 'feat/add-export' }] }
+/** The change's worktree with its folder there already. */
+const thereWorld = (on: On, change: Partial<Disk> = {}) => {
+  const made = treeWorld(on, { trees: [...THERE.trees], ...change })
+  made.w.branches = ['main', 'feat/add-export']
+  made.w.files.set(TREE_EXPORT, 'com progresso')
+
+  return made
+}
+
+test('w Primeira execução: branch and worktree made, the folder copied, a window asked, this session left alone', async ($, on) => {
+  const { w } = treeWorld(on)
+  const ui = await start($, w)
+  await ui.press({ key: 'key-apply-tree' })
+
+  expect(actsOf(w)).toEqual([
+    `mkdir -p ${KEEP}`,
+    `touch ${MARK}`,
+    `git worktree add -b feat/add-export ${TREE}`,
+    `mkdir -p ${TREE}/openspec/changes`,
+    `cp -R ${EXPORT} ${TREE_EXPORT}`,
+    `rm -f ${MARK}`,
+    expect.stringContaining('sh -c'),
+  ])
+  expect(w.ran.find(argv => argv[0] === 'sh')).toEqual([
+    'sh', '-c', 'exec setsid -f "$@" >/dev/null 2>&1', 'sh',
+    'env', '-u', 'CLAUDECODE', '-u', 'CLAUDE_CODE_CHILD_SESSION', '-u', 'CLAUDE_CODE_SESSION_ID', '-u', 'CLAUDE_CODE_ENTRYPOINT',
+    'xdg-terminal-exec', `--dir=${TREE}`, 'claude', PLACE_ASK,
+  ])
+  expect(last(w)).toContain(`sessão pedida em ${TREE}: artefatos copiados`)
+  expect(w.submitted).toEqual([])
+  expect(w.files.has(EXPORT)).toBe(true)
+  await ui.unmount()
+})
+
+test('w Texto do pedido: the skill, the change, and no commit, push, PR or merge', () => {
+  expect(applyInTreeAsk('add-export')).toBe(PLACE_ASK)
+})
+
+test('w Botão ao lado de executar: in Changes and in Detalhe', async ($, on) => {
+  const { w } = treeWorld(on)
+  const ui = await start($, w)
+  const order = ['act-apply', 'act-apply-tree', 'act-review', 'act-validate', 'act-archive']
+  expect(await keysOf(ui, 'act-')).toEqual(order)
+  await ui.press({ key: 'change:add-export' })
+  expect((await keysOf(ui, 'act-')).slice(0, 5)).toEqual(order)
+  await ui.press({ key: 'act-apply-tree' })
+  expect(sessionsOf(w)).toHaveLength(1)
+  await ui.unmount()
+})
+
+const REFUSALS: readonly (readonly [string, Partial<Disk>, (w: World) => void, string])[] = [
+  ['branch aberto na pasta atual', { main: 'feat/add-export' }, () => undefined, 'aberto na pasta desta sessão (/repo)'],
+  ['branch aberto na principal', { main: 'feat/add-export', top: '/outra', trees: [{ path: '/outra', branch: 'x' }] }, () => undefined, 'aberto na worktree principal (/repo)'],
+  ['pasta da worktree apagada à mão', { trees: [...THERE.trees] }, w => w.files.delete(TREE), 'git worktree prune'],
+  ['pasta da change apagada da origem', {}, w => w.files.delete(EXPORT), 'a pasta da change não existe mais'],
+  ['prefixo inesperado', { prefix: 'openspec/changes/' }, () => undefined, 'não tem o nome dela'],
+  ['claude ausente', { on: line => (line === 'claude --version' ? ['claude: not found', 127] : undefined) }, () => undefined, 'não consegui rodar o claude'],
+  ['setsid ausente', { on: line => (line === 'setsid --version' ? ['not found', 127] : undefined) }, () => undefined, 'falta o setsid'],
+  ['terminal ausente ou sem --dir', { on: line => (line.startsWith('xdg-terminal-exec --print-cmd --dir=') ? ['unknown option', 1] : undefined) }, () => undefined, 'falta um terminal'],
+]
+for (const [name, disk, before, told] of REFUSALS) {
+  test(`w ${name}: told, and nothing made`, async ($, on) => {
+    const { w } = treeWorld(on, disk)
+    before(w)
+    const ui = await start($, w)
+    await ui.press({ key: 'key-apply-tree' })
+    expect(last(w)).toContain(told)
+    expect(actsOf(w)).toEqual([])
+    await ui.unmount()
+  })
+}
+
+/** An engine with only a toast and a runner, to call the module without the pane. */
+const bare = (stdout = '') => {
+  const toasts: string[] = []
+  const ran: (readonly string[])[] = []
+  const engine = {
+    ui: { toast: (text: string) => toasts.push(text) },
+    process: {
+      run: async (argv: readonly string[]) => {
+        ran.push(argv)
+
+        return { exitCode: 0, stdout, stderr: '' }
+      },
+    },
+  }
+
+  return { engine: engine as unknown as Parameters<typeof lookTree>[0], toasts, ran }
+}
+
+test('w Pasta sem git: told, and nothing made', async ($, on) => {
+  const { w } = treeWorld(on, { on: line => (line.startsWith('git rev-parse --show-toplevel') ? ['fatal: not a git repository', 128] : undefined) })
+  const ui = await start($, w)
+  await ui.press({ key: 'key-apply-tree' })
+  expect(last(w)).toContain('não é um repositório git')
+  expect(actsOf(w)).toEqual([])
+  await ui.unmount()
+})
+
+test('w nome de change inválido: told, nothing run', async () => {
+  for (const name of ['../x', '-rf', 'a b', 'a/b', '']) {
+    const { engine, toasts, ran } = bare()
+    expect(await lookTree(engine, { change: { name, root: EXPORT }, root: ROOT, isRepo: true, specRoot: ROOT })).toBe(undefined)
+    expect(toasts).toEqual([expect.stringContaining('não serve de nome')])
+    expect(ran).toEqual([])
+  }
+})
+
+test('w Git recusa a worktree: its first line, the marker taken back, no session', async ($, on) => {
+  const { w } = treeWorld(on, { on: line => (line.startsWith('git worktree add') ? [`Preparing worktree (new branch 'feat/add-export')\nfatal: '${TREE}' already exists\nmore`, 128] : undefined) })
+  const ui = await start($, w)
+  await ui.press({ key: 'key-apply-tree' })
+  expect(last(w).endsWith(`git worktree: fatal: '${TREE}' already exists`)).toBe(true)
+  expect(w.files.has(MARK)).toBe(false)
+  expect(linesOf(w)).toContain('git branch -d feat/add-export')
+  expect(actsOf(w)).toHaveLength(4)
+  expect(sessionsOf(w)).toEqual([])
+  await ui.unmount()
+})
+
+test('w Edição local depois do commit: on a new branch the local folder takes the place of the committed one', async ($, on) => {
+  const { w } = treeWorld(on, { hasFolder: true })
+  const ui = await start($, w)
+  await ui.press({ key: 'key-apply-tree' })
+  expect(w.files.get(TREE_EXPORT)).toBe('cópia')
+  // The committed folder set aside is dropped: the commit has it.
+  expect([...w.files.keys()].filter(path => path.startsWith(KEEP))).toEqual([])
+  expect(last(w)).toContain('artefatos copiados')
+  expect(last(w)).not.toContain('guardada')
+  await ui.unmount()
+})
+
+test('w Branch antigo: with no folder it is copied; the same folder is kept, never marked', async ($, on) => {
+  const { w, disk } = treeWorld(on)
+  w.branches = ['main', 'feat/add-export']
+  const ui = await start($, w)
+  await ui.press({ key: 'key-apply-tree' })
+  expect(linesOf(w)).toContain(`git worktree add ${TREE} feat/add-export`)
+  expect(w.files.get(TREE_EXPORT)).toBe('cópia')
+
+  disk.trees = []
+  disk.hasFolder = true
+  w.ran.length = 0
+  await ui.press({ key: 'key-apply-tree' })
+  expect(w.files.get(TREE_EXPORT)).toBe('do commit')
+  expect(actsOf(w).filter(line => !line.startsWith('sh '))).toEqual([`git worktree add ${TREE} feat/add-export`])
+  expect(last(w)).toContain('mantidos')
+  await ui.unmount()
+})
+
+for (const diff of [1, 2]) {
+  test(`w Branch antigo com artefatos diferentes (diff ${diff}): made, told, no session; then two presses use the branch's`, async ($, on) => {
+    const { w } = treeWorld(on, { hasFolder: true, diff })
+    w.branches = ['main', 'feat/add-export']
+    const ui = await start($, w)
+    await ui.press({ key: 'key-apply-tree' })
+    expect(last(w)).toContain('diferem dos locais')
+    expect(last(w)).toContain(`a worktree está em ${TREE}`)
+    expect(actsOf(w)).toEqual([`git worktree add ${TREE} feat/add-export`])
+    await ui.press({ key: 'key-apply-tree' })
+    expect(sessionsOf(w)).toEqual([])
+    await ui.press({ key: 'key-apply-tree' })
+    expect(sessionsOf(w)).toHaveLength(1)
+    expect(w.files.get(TREE_EXPORT)).toBe('do commit')
+    await ui.unmount()
+  })
+}
+
+const WARNED: readonly (readonly [string, Partial<Disk>, (w: World) => void, string])[] = [
+  ['iguais', { diff: 0 }, () => undefined, ''],
+  ['diferentes', { diff: 1 }, () => undefined, 'diferem dos locais'],
+  ['sem comparação', { diff: 2 }, () => undefined, 'não consegui comparar'],
+  ['a copiar, sem a pasta', {}, w => w.files.delete(TREE_EXPORT), 'serão copiados'],
+  ['a copiar, com a marca', {}, w => w.files.set(MARK, ''), 'serão copiados'],
+]
+for (const [name, disk, before, told] of WARNED) {
+  test(`w Worktree já existe, artefatos ${name}: two presses, the warning says so`, async ($, on) => {
+    const { w } = thereWorld(on, disk)
+    before(w)
+    const ui = await start($, w)
+    await ui.press({ key: 'key-apply-tree' })
+    expect(last(w)).toContain(`a worktree já existe, talvez com uma sessão aberta${told === '' ? ': w de novo' : '; '}`)
+    expect(last(w)).toContain(told)
+    expect((await ui.find({ key: 'key-apply-tree' }))?.text).toContain('executar em worktree? w de novo')
+    expect(actsOf(w)).toEqual([])
+    await ui.press({ key: 'key-apply-tree' })
+    expect(sessionsOf(w)).toHaveLength(1)
+    expect(linesOf(w).some(line => line.startsWith('git worktree add'))).toBe(false)
+    const isKept = !told.includes('serão')
+    expect(w.files.get(TREE_EXPORT)).toBe(isKept ? 'com progresso' : 'cópia')
+    expect(last(w)).toContain(isKept ? 'artefatos de lá mantidos' : 'artefatos copiados')
+    await ui.unmount()
+  })
+}
+
+test('w Cópia interrompida: the marker stays; the next w sets the folder aside, copies again and says where it is', async ($, on) => {
+  let isFull = true
+  const { w } = treeWorld(on, {
+    on: line => {
+      if (!line.startsWith('cp ') || !isFull) return undefined
+      w.files.set(TREE_EXPORT, 'parcial')
+
+      return ['cp: No space left on device', 1]
+    },
+  })
+  const ui = await start($, w)
+  await ui.press({ key: 'key-apply-tree' })
+  expect(last(w)).toContain('No space left on device')
+  expect(last(w)).toContain(TREE)
+  expect(w.files.has(MARK)).toBe(true)
+  expect(sessionsOf(w)).toEqual([])
+
+  isFull = false
+  await ui.press({ key: 'key-apply-tree' })
+  await ui.press({ key: 'key-apply-tree' })
+  const kept = [...w.files.keys()].filter(path => path.startsWith(`${KEEP}/anterior-add-export-`))
+  expect(kept).toHaveLength(1)
+  expect(w.files.get(kept[0] ?? '')).toBe('parcial')
+  expect(last(w)).toContain(`guardada em ${kept[0]}`)
+  expect(w.files.get(TREE_EXPORT)).toBe('cópia')
+  expect(w.files.has(MARK)).toBe(false)
+  expect(sessionsOf(w)).toHaveLength(1)
+  await ui.unmount()
+})
+
+test('w Change não encontrada na worktree: told with the path, no session', async ($, on) => {
+  const { w } = treeWorld(on, { on: line => (line.startsWith('openspec status --change') ? ['{"status":[]}', 1] : undefined) })
+  const ui = await start($, w)
+  await ui.press({ key: 'key-apply-tree' })
+  expect(last(w)).toContain('não encontrou add-export na worktree')
+  expect(last(w)).toContain(TREE)
+  expect(sessionsOf(w)).toEqual([])
+  await ui.unmount()
+})
+
+test('w Change fora do repositório: nothing copied nor marked, the session at the top of the worktree', async ($, on) => {
+  const { w } = treeWorld(on, { prefix: '-', specPrefix: '-' })
+  const ui = await start($, w)
+  await ui.press({ key: 'key-apply-tree' })
+  expect(actsOf(w)).toHaveLength(2)
+  expect(w.ran.find(argv => argv[0] === 'sh')).toContain(`--dir=${TREE}`)
+  expect(last(w)).toContain('nada foi copiado')
+  await ui.unmount()
+})
+
+test('w sessão atual numa worktree secundária: the new one goes beside the main tree, with the local folder', async ($, on) => {
+  const { w } = treeWorld(on, { top: '/outra', trees: [{ path: '/outra', branch: 'x' }] })
+  const ui = await start($, w)
+  await ui.press({ key: 'key-apply-tree' })
+  expect(linesOf(w)).toContain(`git worktree add -b feat/add-export ${TREE}`)
+  expect(linesOf(w)).toContain(`cp -R /outra/openspec/changes/add-export ${TREE_EXPORT}`)
+  expect(sessionsOf(w)).toHaveLength(1)
+  await ui.unmount()
+})
+
+test('w OpenSpec em subpasta: the session opens in the same subfolder of the worktree', async ($, on) => {
+  const { w } = treeWorld(on, { prefix: 'app/openspec/changes/add-export/', specPrefix: 'app/' })
+  const ui = await start($, w)
+  await ui.press({ key: 'key-apply-tree' })
+  expect(linesOf(w)).toContain(`cp -R ${ROOT}/app/openspec/changes/add-export ${TREE}/app/openspec/changes/add-export`)
+  expect(w.ran.find(argv => argv[0] === 'sh')).toContain(`--dir=${TREE}/app`)
+  await ui.unmount()
+})
+
+test('w no herdr: a pane to the right that keeps the focus here, the ask quoted', async ($, on) => {
+  const { w } = treeWorld(on)
+  w.herdrPane = 'w1:p1'
+  const ui = await start($, w)
+  await ui.press({ key: 'key-apply-tree' })
+  expect(w.ran).toContainEqual(['herdr', 'pane', 'split', 'w1:p1', '--direction', 'right', '--cwd', TREE, '--no-focus'])
+  expect(w.ran).toContainEqual(['herdr', 'pane', 'run', 'w1:p9', `claude '${PLACE_ASK}'`])
+  expect(linesOf(w).some(line => line.startsWith('sh -c') || line.includes('zoom'))).toBe(false)
+
+  const { engine, ran } = bare('{"pane_id":"w1:p9"}')
+  await launchClaude(engine, { kind: 'herdr', pane: 'w1:p1' }, TREE, "d'água \"x\"")
+  expect(ran).toContainEqual(['herdr', 'pane', 'run', 'w1:p9', `claude 'd'\\''água "x"'`])
+  await ui.unmount()
+})
+
+test('w com um herdr que não responde: the default terminal', async ($, on) => {
+  const { w } = treeWorld(on, { on: line => (line.startsWith('herdr') ? ['no server', 1] : undefined) })
+  w.herdrPane = 'w1:p1'
+  const ui = await start($, w)
+  await ui.press({ key: 'key-apply-tree' })
+  expect(sessionsOf(w)).toEqual([expect.stringContaining('xdg-terminal-exec')])
+  await ui.unmount()
+})
+
+for (const [name, starts, answer, told] of [
+  ['split recusado', 'herdr pane split', ['pane too small', 1], 'pane too small'],
+  ['split sem pane_id', 'herdr pane split', ['{}', 0], 'não disse qual pane'],
+  ['run recusado', 'herdr pane run', ['pane gone', 1], 'pane gone'],
+] as const) {
+  test(`w Falha ao abrir o painel (${name}): told with the path, and the next w reuses the worktree`, async ($, on) => {
+    let isBroken = true
+    const { w } = treeWorld(on, { on: line => (isBroken && line.startsWith(starts) ? answer : undefined) })
+    w.herdrPane = 'w1:p1'
+    const ui = await start($, w)
+    await ui.press({ key: 'key-apply-tree' })
+    expect(last(w)).toContain(told)
+    expect(last(w)).toContain(`a worktree está em ${TREE}`)
+    expect(linesOf(w).includes('herdr pane close w1:p9')).toBe(starts === 'herdr pane run')
+
+    isBroken = false
+    w.ran.length = 0
+    await ui.press({ key: 'key-apply-tree' })
+    await ui.press({ key: 'key-apply-tree' })
+    expect(sessionsOf(w)).toHaveLength(1)
+    expect(linesOf(w).some(line => line.startsWith('git worktree add'))).toBe(false)
+    await ui.unmount()
+  })
+}
+
+test('w com dependência pendente: two presses; with the worktree there too, one warning says both', async ($, on) => {
+  const { w, disk } = treeWorld(on)
+  w.files.set(`${EXPORT}/INTENT.md`, intentOf('Exportar.', 'depends_on: [fix-login]'))
+  const ui = await start($, w)
+  await ui.press({ key: 'key-apply-tree' })
+  expect(last(w)).toContain('depende de fix-login: w de novo')
+  expect(actsOf(w)).toEqual([])
+  await ui.press({ key: 'key-apply-tree' })
+  expect(sessionsOf(w)).toHaveLength(1)
+
+  expect(disk.trees).toHaveLength(1)
+  const told = w.toasts.length
+  await ui.press({ key: 'key-apply-tree' })
+  expect(w.toasts.slice(told)).toHaveLength(1)
+  expect(last(w)).toContain('a worktree já existe, talvez com uma sessão aberta; depende de fix-login: w de novo')
+  await ui.press({ key: 'key-apply-tree' })
+  expect(sessionsOf(w)).toHaveLength(2)
+  await ui.unmount()
+})
+
+test('w durante a preparação: a second one opens no other session', async ($, on) => {
+  const { w } = treeWorld(on)
+  const ui = await start($, w)
+  await Promise.all([ui.press({ key: 'key-apply-tree' }), ui.press({ key: 'key-apply-tree' })])
+  expect(sessionsOf(w)).toHaveLength(1)
+  expect(linesOf(w).filter(line => line.startsWith('git worktree add'))).toHaveLength(1)
   await ui.unmount()
 })
 

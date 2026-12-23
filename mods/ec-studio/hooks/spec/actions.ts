@@ -38,6 +38,9 @@ export const branchOfChange = (name: string): string => `feat/${name}`
 
 // The texts sent to Claude: each names the skill and the change.
 export const applyAsk = (name: string): string => `Use a skill openspec-apply-change para implementar a change "${name}".`
+/** `applyAsk` for the session opened in the change's worktree: it stops for review. */
+export const applyInTreeAsk = (name: string): string =>
+  `${applyAsk(name)} Você está na worktree desta change. Ao concluir as tarefas, pare para revisão: não faça commit, push, PR nem merge.`
 export const reviewAsk = (name: string): string =>
   `Use a skill ec-studio:review para fazer a revisão elephant-goldfish da change "${name}".`
 export const archiveAsk = (name: string): string => `Use a skill openspec-archive-change para arquivar a change "${name}".`

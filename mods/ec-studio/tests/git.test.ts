@@ -277,6 +277,7 @@ test('addWorktree: refuses a bad name, reuses a branch, or makes a new one besid
   expect(await addWorktree(existing.runner, { main: '/repo', branch: 'feature/x' })).toEqual({
     kind: 'done',
     target: '/repo-feature-x',
+    isNewBranch: false,
   })
   expect(existing.calls).toEqual([
     { args: ['check-ref-format', '--branch', 'feature/x'], timeoutMs: undefined },
@@ -285,7 +286,7 @@ test('addWorktree: refuses a bad name, reuses a branch, or makes a new one besid
   ])
 
   const fresh = fake(line => (line.startsWith('show-ref') ? { exitCode: 1 } : {}))
-  await addWorktree(fresh.runner, { main: '/repo', branch: 'nova' })
+  expect(await addWorktree(fresh.runner, { main: '/repo', branch: 'nova' })).toEqual({ kind: 'done', target: '/repo-nova', isNewBranch: true })
   expect(fresh.calls[2]).toEqual({ args: ['worktree', 'add', '-b', 'nova', '/repo-nova'], timeoutMs: 120000 })
 
   const broken = fake(line => (line.startsWith('worktree') ? { exitCode: 128, stderr: 'fatal: exists' } : {}))

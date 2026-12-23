@@ -293,7 +293,7 @@ export const keepSide = async (
 
 export const markResolved = (git: Git, path: string): Promise<Ran> => git(['add', '-A', '--', path])
 
-export type Added = { kind: 'invalid' } | { kind: 'failed'; ran: Ran } | { kind: 'done'; target: string }
+export type Added = { kind: 'invalid' } | { kind: 'failed'; ran: Ran } | { kind: 'done'; target: string; isNewBranch: boolean }
 
 /** A worktree beside the main one (`<main>-<branch>`), on the branch if it exists, else on a new one. */
 export const addWorktree = async (git: Git, on: { main: string; branch: string }): Promise<Added> => {
@@ -305,12 +305,13 @@ export const addWorktree = async (git: Git, on: { main: string; branch: string }
   }
   const target = `${main}-${branch.replaceAll('/', '-')}`
   const exists = await git(['show-ref', '--verify', '--quiet', `refs/heads/${branch}`])
+  const isNewBranch = exists.exitCode !== 0
   const added = await git(
-    exists.exitCode === 0 ? ['worktree', 'add', target, branch] : ['worktree', 'add', '-b', branch, target],
+    isNewBranch ? ['worktree', 'add', '-b', branch, target] : ['worktree', 'add', target, branch],
     120000,
   )
 
-  return added.exitCode === 0 ? { kind: 'done', target } : { kind: 'failed', ran: added }
+  return added.exitCode === 0 ? { kind: 'done', target, isNewBranch } : { kind: 'failed', ran: added }
 }
 
 /** No --force: git refuses a worktree that holds work. */

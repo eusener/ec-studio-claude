@@ -33,6 +33,7 @@ import { depsOf } from './deps.js'
 import { detailOf } from './detail.js'
 import { docsOf } from './docs.js'
 import { isRunning, loadDoc } from './state.js'
+import { applyInTree, lookTree } from './worktree.js'
 
 type Engine = EngineInterface
 
@@ -62,8 +63,10 @@ export type SpecView = SpecData & {
   /** Files edited from the pane for `current`, not reconciled yet. */
   pending: string[]
   filter: Filter
-  isArmed: (what: 'apply' | 'archive') => boolean
+  isArmed: (what: 'apply' | 'apply-tree' | 'archive') => boolean
   apply: () => Promise<void>
+  /** Implements it in a worktree of its own, by another session (change run-change-in-worktree). */
+  applyTree: () => Promise<void>
   review: () => Promise<void>
   archive: () => Promise<void>
   validate: () => Promise<void>
@@ -129,7 +132,7 @@ function specViewOf($: Engine, ctx: PaneCtx, data: SpecData): SpecView {
     },
     'filtrar changes pelo nome',
   )
-  const isArmed = (what: 'apply' | 'archive') => current !== undefined && chosen.armed === `${what}:${current.name}`
+  const isArmed = (what: 'apply' | 'apply-tree' | 'archive') => current !== undefined && chosen.armed === `${what}:${current.name}`
 
   const apply = async () => {
     if (current === undefined) {
@@ -144,6 +147,31 @@ function specViewOf($: Engine, ctx: PaneCtx, data: SpecData): SpecView {
     }
     await patch($, { armed: '' })
     await askClaude($, applyAsk(current.name), `executando ${current.name}`)
+  }
+  const applyTree = async () => {
+    if (current === undefined) {
+      return
+    }
+    const ask = { change: current, root: ctx.state.root, isRepo: ctx.state.isRepo, specRoot: spec.root }
+    const found = await lookTree($, ask)
+
+    if (found === undefined) {
+      return
+    }
+    const blockers = blockersOf(current, spec)
+    const reasons = [
+      found.tree === undefined ? '' : 'a worktree já existe, talvez com uma sessão aberta',
+      found.artifacts,
+      blockers.length > 0 ? `depende de ${blockers.join(', ')}` : '',
+    ].filter(Boolean)
+
+    if (reasons.length > 0 && !(await confirmed($, chosen, `apply-tree:${current.name}`))) {
+      $.ui.toast(`${ICON.warn} ${reasons.join('; ')}: w de novo executa`)
+
+      return
+    }
+    await patch($, { armed: '' })
+    await applyInTree($, ask, found)
   }
   const review = async () => {
     if (current !== undefined) {
@@ -235,6 +263,7 @@ function specViewOf($: Engine, ctx: PaneCtx, data: SpecData): SpecView {
     filter,
     isArmed,
     apply,
+    applyTree,
     review,
     archive,
     validate,
@@ -248,12 +277,13 @@ function specViewOf($: Engine, ctx: PaneCtx, data: SpecData): SpecView {
   }
 }
 
-/** The keys of the actions on a change (Changes and Detalhe): x v y b, and n. */
+/** The keys of the actions on a change (Changes and Detalhe): x w v y b, and n. */
 export function changeKeys(ctx: PaneCtx, view: SpecView): void {
   const { tabKey } = ctx
 
   if (view.current !== undefined) {
     tabKey('apply', 'x', view.isArmed('apply') ? 'executar? x de novo' : 'executar', view.apply)
+    tabKey('apply-tree', 'w', view.isArmed('apply-tree') ? 'executar em worktree? w de novo' : 'executar em worktree', view.applyTree)
     tabKey('review', 'v', 'revisar', view.review)
     tabKey('validate', 'y', 'validar', view.validate)
     tabKey('branch', 'b', 'branch', view.toBranch)
@@ -271,10 +301,11 @@ export function reconcileKey(ctx: PaneCtx, view: SpecView): void {
   }
 }
 
-/** The action row under a change: executar, revisar, validar, arquivar. */
+/** The action row under a change: executar, executar em worktree, revisar, validar, arquivar. */
 export function actionsOf(ctx: PaneCtx, view: SpecView): RenderChildren {
   const { Box, Button, Text } = ctx.ui
   const isApply = view.isArmed('apply')
+  const isApplyTree = view.isArmed('apply-tree')
   const isArchive = view.isArmed('archive')
 
   return (
@@ -282,6 +313,11 @@ export function actionsOf(ctx: PaneCtx, view: SpecView): RenderChildren {
       <Button key="act-apply" plain onPress={view.apply}>
         <Text color={TONE.onBrand} backgroundColor={isApply ? TONE.warn : TONE.ok} bold>
           {` ${ICON.play} ${isApply ? 'executar? x de novo' : 'executar'} `}
+        </Text>
+      </Button>
+      <Button key="act-apply-tree" plain onPress={view.applyTree}>
+        <Text color={isApplyTree ? TONE.warn : TONE.ok} bold>
+          {ICON.trees} {isApplyTree ? 'executar em worktree? w de novo' : 'executar em worktree'}
         </Text>
       </Button>
       <Button key="act-review" plain onPress={view.review}>

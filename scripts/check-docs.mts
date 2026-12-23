@@ -48,7 +48,7 @@ const sectionOf = (title: string) => {
 const SECTIONS: Readonly<Record<string, readonly string[]>> = {
   'Aba Arquivos': ['`f`', '`e`', '`y`', '`@`', 'preview'],
   'Aba Diffs': ['`f`', '`e`', '`y`', '`@`', '`+N -M`'],
-  'Aba Specs': [...TAB_KEYS.spec.map(one => `\`${one.key}\``), 'Changes', 'Detalhe', 'Docs', 'Deps', 'Issues', '`issues`', 'openspec doctor', 'openspec init', '90 000'],
+  'Aba Specs': [...TAB_KEYS.spec.map(one => `\`${one.key}\``), 'Changes', 'Detalhe', 'Docs', 'Deps', 'Issues', '`issues`', 'openspec doctor', 'openspec init', '90 000', 'Executar em worktree', '`setsid`', '`xdg-terminal-exec`', '`.env`', 'Antes do merge'],
   'Sub-aba Issues': [...TAB_KEYS.issues.map(one => `\`${one.key}\``), '`gh`', 'gh auth login', '`issues`', 'github.com', '60 segundos', '(arquivada)'],
   'Aba Projeto': ['/ec-projeto', 'project.json', '3 últimos commits', '20 segundos', 'Não consegui ler o projeto.', 'Resumo', 'Manual', ...TAB_KEYS.project.map(one => `\`${one.key}\``), '`r`', 'ec-studio:manual-tecnico', '`python3`', 'manual_tecnico/', 'DESATUALIZADO', '30 segundos', 'arquivo inválido no manifesto'],
   'Workbench': ['`.`', '`q`', '`esc`', 'ctrl+x 7', '/ec-workbench', '100 colunas', 'sem tela cheia aqui'],

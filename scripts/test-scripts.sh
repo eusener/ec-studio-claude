@@ -196,6 +196,16 @@ lit restore --staged -- .
 printf 'novo\nduas\n' > "$g/b[1].txt"
 check "diff --no-index conta as linhas de b[1].txt" '[ "$(lit diff --no-index --numstat -- /dev/null "b[1].txt" | cut -f1,2)" = "$(printf "2\t0")" ]'
 
+echo "executar em worktree com o git de verdade (change run-change-in-worktree)"
+if ! command -v node > /dev/null; then
+  no "node ausente: check-apply-tree.mts não rodou"
+elif node "$root/scripts/check-apply-tree.mts" > "$work/out" 2>&1; then
+  ok "$(tail -n 1 "$work/out")"
+else
+  cat "$work/out"
+  no "check-apply-tree.mts"
+fi
+
 echo "página de release no provedor do origin (change git-providers, scripts/forge-release.sh)"
 # gh, glab e tea falsos: gravam o argv (um por linha, com printf %q) em
 # $FORGE_CALLS. FAKE_EXISTS=1 diz que a release já existe; FAKE_GLAB_HOSTS e

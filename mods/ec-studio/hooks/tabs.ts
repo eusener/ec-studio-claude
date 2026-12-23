@@ -188,6 +188,7 @@ export const TAB_KEYS: Readonly<Record<Tab | 'issues' | 'ci' | 'security', reado
   ],
   spec: [
     { key: 'x', words: 'executar' },
+    { key: 'w', words: 'executar em worktree, numa sessão nova (dois toques se ela já existe ou há dependência pendente)' },
     { key: 'v', words: 'revisar' },
     { key: 'y', words: 'validar' },
     { key: 'z', words: 'arquivar' },
