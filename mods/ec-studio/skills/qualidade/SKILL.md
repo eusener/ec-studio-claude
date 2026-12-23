@@ -28,10 +28,14 @@ A resposta tem:
 - `cobertura`: o total, a diferença em pp (`diferenca_pp`, só quando o comando é o mesmo) e os `arquivos` do menos coberto para o mais;
 - `lentos`: os 10 mais lentos da última execução `todos`, ou `null` sem nenhuma;
 - `instaveis`: os testes que trocaram de resultado duas ou mais vezes nas 10 execuções completas mais recentes;
-- `specs`: cada spec e change ativa com `total`, `com_teste` e `sem_teste` (os cenários sem teste);
+- `specs`: cada spec e change ativa com `total`, `com_teste`, `sem_teste` (os nomes dos cenários sem teste) e `faltam` (os mesmos, cada um com `dominio`, `requisito`, `arquivo` e o teste que o cobriria: `nome_pedido` e `lugar`);
 - `rodando`: a execução em andamento, se houver.
 
 Responda pelo que a pergunta pede: as falhas com o arquivo e a primeira linha da mensagem, os arquivos com menos cobertura, ou os cenários sem teste de uma change.
+
+## Criar os testes que faltam
+
+Se o usuário pedir testes para os cenários sem teste, use o `nome_pedido` e o `lugar` de cada entrada de `faltam`: um teste se liga ao cenário pelo começo do título. Com `repetido_em` preenchido, o mesmo nome existe em outro domínio, e o `lugar` é obrigatório, porque é ele que cita o domínio. `sem_dominio` diz que já há um teste com o nome, mas sem o domínio. Escreva só testes: se um falhar porque o código não cumpre a spec, relate a divergência.
 
 ## Rodar
 

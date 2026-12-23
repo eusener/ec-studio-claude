@@ -1,6 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import type { TestCase, TestRun, TestsPanel } from '../types'
+import type { MissingScenario, TestCase, TestRun, TestsPanel } from '../types'
+import { newTestsAsk } from '../hooks/tests/ask.js'
 import { APPROVED_KEY } from '../hooks/tests/state.js'
 import { durationText, ppText, pctText, rangesText } from '../hooks/tests/tab.js'
 import { pane, start, world } from './world.js'
@@ -122,7 +123,7 @@ const testsTabOf = async ($: Engine, w: World, columns = 80, isFocused = true) =
 }
 
 const allText = async (ui: Mounted) => (await ui.findAll({ type: 'Text' })).map(one => one.text).join('\n')
-const buttonText = async (ui: Mounted, key: string) => (await ui.findAll({ type: 'Button' })).find(one => one.key === key)?.text ?? ''
+const buttonText = async (ui: Pick<Mounted, 'findAll'>, key: string) => (await ui.findAll({ type: 'Button' })).find(one => one.key === key)?.text ?? ''
 const keys = async (ui: Mounted) => (await ui.findAll({ type: 'Button' })).map(one => one.key ?? '')
 
 /** j until the cursor is on `key`. */
@@ -585,12 +586,43 @@ test('Teste que alterna: it shows among the unstable with 7 passaram · 3 falhar
   await ui.unmount()
 })
 
+const REGRAS = 'openspec/specs/regras/spec.md'
+
+/** A scenario with no test, as qualidade.py describes it for cargo. */
+const missing = (cenario: string, change: Partial<MissingScenario> = {}): MissingScenario => ({
+  cenario,
+  dominio: 'regras',
+  requisito: 'Regras do projeto',
+  arquivo: REGRAS,
+  repetido_em: [],
+  sem_dominio: false,
+  nome_pedido: `função \`${cenario.toLowerCase().replace(/ /g, '_')}\``,
+  lugar: 'módulo `regras`',
+  ...change,
+})
+
+type SpecLine = TestsPanel['specs']['linhas'][number]
+const specLine = (nome: string, total: number, faltam: MissingScenario[], change: Partial<SpecLine> = {}): SpecLine => ({
+  tipo: 'spec',
+  nome,
+  arquivo: `openspec/specs/${nome}/spec.md`,
+  total,
+  com_teste: total - faltam.length,
+  sem_teste: faltam.map(one => one.cenario),
+  faltam,
+  ...change,
+})
+const specsOf = (...linhas: SpecLine[]): Partial<TestsPanel> => ({ specs: { existe: true, completa: linhas.every(one => one.com_teste !== null), linhas } })
+
+const EXPORT = { dominio: 'export', arquivo: 'openspec/changes/add-export/specs/export/spec.md', lugar: 'módulo `export`' }
+const LISTA = { dominio: 'lista', arquivo: 'openspec/changes/add-export/specs/lista/spec.md', lugar: 'módulo `lista`' }
+
 const SPECS: TestsPanel['specs'] = {
   existe: true,
   completa: true,
   linhas: [
-    { tipo: 'spec', nome: 'github-issues', arquivo: 'openspec/specs/github-issues/spec.md', total: 2, com_teste: 2, sem_teste: [] },
-    { tipo: 'change', nome: 'add-export', arquivo: 'openspec/changes/add-export/specs/export/spec.md', total: 5, com_teste: 3, sem_teste: ['Exporta vazio', 'Filtra datas'] },
+    { tipo: 'spec', nome: 'github-issues', arquivo: 'openspec/specs/github-issues/spec.md', total: 2, com_teste: 2, sem_teste: [], faltam: [] },
+    { tipo: 'change', nome: 'add-export', arquivo: 'openspec/changes/add-export/specs/export/spec.md', total: 5, com_teste: 3, sem_teste: ['Exporta vazio', 'Filtra datas'], faltam: [missing('Exporta vazio', EXPORT), missing('Filtra datas', LISTA)] },
   ],
 }
 
@@ -615,6 +647,241 @@ test('Cenário pelo nome do teste: a spec whose scenarios all have a test reads 
   await ui.press({ key: 'tsub-specs' })
   expect(await buttonText(ui, 'spec:spec:github-issues')).toContain('github-issues · 2 de 2 cenários com teste')
   await ui.unmount()
+})
+
+const TWENTY_FIVE = Array.from({ length: 25 }, (_, at) => missing(`Cenário ${at + 1}`))
+const REGRAS_KEY = 'spec:spec:regras'
+const cen = (cenario: string, dominio = 'regras', owner = 'spec:regras') => `cen:${owner}|${dominio}|${cenario}`
+
+/** The Specs sub-tab, the cursor on `key` (its spec opened first for a scenario). */
+const specsTabOf = async ($: Engine, w: World, key: string, open?: string) => {
+  const ui = await testsTabOf($, w)
+  await ui.press({ key: 'tsub-specs' })
+  if (open !== undefined) await ui.press({ key: open })
+  await cursorTo(ui, key)
+
+  return ui
+}
+
+test('Lista longa na doca: the cursor reaches the 25 scenarios, past the 8 lines of a detail', async ($, on) => {
+  const w = testsWorld(on, panelOf(specsOf(specLine('regras', 31, TWENTY_FIVE))))
+  const ui = await specsTabOf($, w, cen('Cenário 25'), REGRAS_KEY)
+
+  expect((await keys(ui)).filter(key => key.startsWith('cen:'))).toHaveLength(25)
+  expect(await allText(ui)).not.toContain('no Workbench, tudo')
+  await ui.press({ key: 'key-back' })
+  expect((await keys(ui)).filter(key => key.startsWith('cen:'))).toHaveLength(0)
+  expect(await buttonText(ui, REGRAS_KEY)).toMatch(/^❯/)
+  await ui.unmount()
+})
+
+test('the cursor stays on its scenario after r, even when the ones before it got a test', async ($, on) => {
+  const w = testsWorld(on, panelOf(specsOf(specLine('regras', 31, TWENTY_FIVE))))
+  const ui = await specsTabOf($, w, cen('Cenário 7'), REGRAS_KEY)
+
+  w.panel = panelOf(specsOf(specLine('regras', 31, TWENTY_FIVE.slice(4))))
+  await ui.press({ key: 'refresh' })
+  expect(await buttonText(ui, cen('Cenário 7'))).toMatch(/^❯/)
+  await ui.unmount()
+})
+
+test('Filtro pelo cenário: the spec and only its scenarios that match, open or closed', async ($, on) => {
+  const regras = specLine('regras', 5, [missing('Asterisco no fim'), missing('Regra nova'), missing('Asterisco no meio')])
+  const w = testsWorld(on, panelOf(specsOf(regras, specLine('proxy', 1, [missing('Porta', { dominio: 'proxy' })]))))
+  const ui = await specsTabOf($, w, REGRAS_KEY)
+  const rows = async () => (await keys(ui)).filter(key => /^(spec|cen):/.test(key))
+
+  await ui.press({ key: 'key-filter' })
+  await ui.input({ key: 'filter', text: 'asterisco' } as never)
+  expect(await rows()).toEqual([REGRAS_KEY])
+  await ui.press({ key: REGRAS_KEY })
+  expect(await rows()).toEqual([REGRAS_KEY, cen('Asterisco no fim'), cen('Asterisco no meio')])
+
+  // Pedido com o filtro ativo: the ask still has the three.
+  await ui.press({ key: 'key-new-tests' })
+  expect(w.filled.at(-1)?.text).toContain('"Regra nova"')
+  await ui.unmount()
+})
+
+test('Testes de um domínio: n fills the prompt with the spec.md and the 25 scenarios, and submits nothing', async ($, on) => {
+  const w = testsWorld(on, panelOf(specsOf(specLine('regras', 31, TWENTY_FIVE))))
+  const ui = await specsTabOf($, w, REGRAS_KEY)
+
+  await ui.press({ key: 'key-new-tests' })
+  const asked = w.filled.at(-1)
+  expect(asked?.text).toContain(`@${REGRAS}`)
+  for (const one of TWENTY_FIVE) expect(asked?.text).toContain(`- "${one.cenario}": ${one.nome_pedido}`)
+  // Inserted at the caret: what was typed there stays.
+  expect(asked?.mode).toBe('insert')
+  expect(w.submitted).toEqual([])
+  await ui.unmount()
+})
+
+test('Teste de um cenário: n on it asks for that one only', async ($, on) => {
+  const w = testsWorld(on, panelOf(specsOf(specLine('regras', 3, [missing('Regra nova'), missing('Regra desligada')]))))
+  const ui = await specsTabOf($, w, cen('Regra nova'), REGRAS_KEY)
+
+  expect(await buttonText(ui, 'act-new-tests')).toBe('criar o teste')
+  await ui.press({ key: 'key-new-tests' })
+  expect(w.filled.at(-1)?.text).toContain('Domínio regras')
+  expect(w.filled.at(-1)?.text).toContain('"Regra nova"')
+  expect(w.filled.at(-1)?.text).not.toContain('Regra desligada')
+  expect(w.submitted).toEqual([])
+  await ui.unmount()
+})
+
+test('Testes de uma change: the ask groups the scenarios by domain, each with the spec.md of the change', async ($, on) => {
+  const w = testsWorld(on, panelOf({ specs: SPECS }))
+  const ui = await specsTabOf($, w, 'spec:change:add-export', 'spec:change:add-export')
+
+  expect(await buttonText(ui, cen('Filtra datas', 'lista', 'change:add-export'))).toContain('Filtra datas · lista')
+  await ui.press({ key: 'act-new-tests' })
+  const asked = w.filled.at(-1)?.text ?? ''
+  expect(asked).toContain(`Domínio export (@${EXPORT.arquivo}). Lugar dos testes: módulo \`export\`.\n- "Exporta vazio"`)
+  expect(asked).toContain(`Domínio lista (@${LISTA.arquivo}). Lugar dos testes: módulo \`lista\`.\n- "Filtra datas"`)
+  expect(w.submitted).toEqual([])
+  await ui.unmount()
+})
+
+test('Nada a criar: a spec with every scenario tested, or with none, only says so', async ($, on) => {
+  const w = testsWorld(on, panelOf(specsOf(specLine('regras', 4, []), specLine('vazia', 0, []))))
+  const ui = await specsTabOf($, w, REGRAS_KEY)
+
+  for (const key of [REGRAS_KEY, 'spec:spec:vazia']) {
+    await cursorTo(ui, key)
+    expect(await keys(ui)).not.toContain('act-new-tests')
+    await ui.press({ key: 'key-new-tests' })
+    expect(await allText(ui)).toContain('nenhum cenário sem teste')
+  }
+  expect(w.filled).toEqual([])
+  await ui.unmount()
+})
+
+test('Botão criar testes: it counts them under the cursor, and does what n does', async ($, on) => {
+  const w = testsWorld(on, panelOf(specsOf(specLine('regras', 31, TWENTY_FIVE), specLine('proxy', 2, [missing('Porta')]))))
+  const ui = await specsTabOf($, w, REGRAS_KEY)
+
+  expect(await buttonText(ui, 'act-new-tests')).toBe('criar 25 testes')
+  // First in the legend: a narrow dock cuts the last ones.
+  const drawn = await keys(ui)
+  expect(drawn.indexOf('key-new-tests')).toBeLessThan(drawn.indexOf('key-tests-all'))
+  await ui.press({ key: 'act-new-tests' })
+  await ui.press({ key: 'key-new-tests' })
+  expect(w.filled).toHaveLength(2)
+  expect(w.filled[0]?.text).toBe(w.filled[1]?.text)
+  await cursorTo(ui, 'spec:spec:proxy')
+  expect(await buttonText(ui, 'act-new-tests')).toBe('criar o teste')
+  await ui.unmount()
+})
+
+test('Cenário repetido sem o domínio: the scenario says so, and its spec counts them', async ($, on) => {
+  const inicio = missing('Início', { repetido_em: ['proxy-http'], sem_dominio: true })
+  const w = testsWorld(on, panelOf(specsOf(specLine('regras', 3, [inicio, missing('Fim')]))))
+  const ui = await specsTabOf($, w, REGRAS_KEY, REGRAS_KEY)
+
+  expect(await buttonText(ui, cen('Início'))).toContain('Início · há teste com este nome, sem o domínio')
+  expect(await buttonText(ui, cen('Fim'))).not.toContain('sem o domínio')
+  expect(await allText(ui)).toContain('1 com teste sem o domínio')
+  await ui.unmount()
+})
+
+test('Pedido sem execução completa: every scenario, and the ask says nobody knows which have a test', async ($, on) => {
+  const w = testsWorld(on, panelOf(specsOf(specLine('regras', 2, [missing('Um'), missing('Dois')], { com_teste: null }))))
+  const ui = await specsTabOf($, w, REGRAS_KEY, REGRAS_KEY)
+
+  expect(await allText(ui)).toContain('nenhuma execução completa ainda')
+  expect(await keys(ui)).toContain(cen('Dois'))
+  await ui.press({ key: 'key-new-tests' })
+  expect(w.filled.at(-1)?.text).toContain('não se sabe quais destes cenários já têm teste')
+  await ui.unmount()
+})
+
+test('e on a scenario of a change opens the spec.md of its delta', async ($, on) => {
+  const w = testsWorld(on, panelOf({ specs: SPECS }))
+  const ui = await specsTabOf($, w, cen('Filtra datas', 'lista', 'change:add-export'), 'spec:change:add-export')
+
+  await ui.press({ key: 'key-helix' })
+  expect(w.ran.some(argv => argv.join(' ').includes(`hx '/repo/${LISTA.arquivo}'`))).toBe(true)
+  await ui.unmount()
+})
+
+test('n fora da sub-aba Specs: no key, no legend, nothing in the prompt', async ($, on) => {
+  const w = testsWorld(on, panelOf(specsOf(specLine('regras', 2, [missing('Um')]))))
+  const ui = await specsTabOf($, w, REGRAS_KEY)
+
+  expect(await keys(ui)).toContain('key-new-tests')
+  for (const sub of ['run', 'coverage', 'slow']) {
+    await ui.press({ key: `tsub-${sub}` })
+    expect(await keys(ui)).not.toContain('key-new-tests')
+    expect(await keys(ui)).not.toContain('act-new-tests')
+  }
+  await ui.unmount()
+})
+
+test('a prompt that takes no text now says so', async ($, on) => {
+  const w = testsWorld(on, panelOf(specsOf(specLine('regras', 2, [missing('Um')]))))
+  w.isPromptBusy = true
+  const ui = await specsTabOf($, w, REGRAS_KEY)
+
+  await ui.press({ key: 'key-new-tests' })
+  expect(w.toasts.join()).toContain('O prompt não pôde receber o texto agora')
+  await ui.unmount()
+})
+
+test('Cenário no Workbench: the right column shows its domain, requirement and spec.md, and n works there', async ($, on) => {
+  const w = testsWorld(on, panelOf(specsOf(specLine('regras', 3, [missing('Regra nova'), missing('Outra')]))))
+  const ui = await specsTabOf($, w, cen('Regra nova'), REGRAS_KEY)
+  await ui.press({ key: 'key-workbench' })
+  await ui.unmount()
+
+  const wb = await $.ui.mount({ ...pane(true, 140), requestId: 'ec-studio-wb', props: { ...pane(true, 140).props, title: 'ec-studio · Workbench', placement: 'full' } } as never)
+  const right = (await wb.find({ key: 'wb-detail' }))?.text ?? ''
+  for (const text of ['Regra nova', 'domínio: regras', 'requisito: Regras do projeto', REGRAS]) expect(right).toContain(text)
+  expect(await buttonText(wb, 'act-new-tests')).toBe('criar o teste')
+  await wb.press({ key: 'key-back' })
+  expect(await buttonText(wb, 'act-new-tests')).toBe('criar 2 testes')
+  await wb.press({ key: 'key-new-tests' })
+  expect(w.filled.at(-1)?.text).toContain('"Outra"')
+  await wb.unmount()
+})
+
+// ── The ask, whole (D6) ─────────────────────────────────────────────────────
+
+test('the ask says how the link works and the orders of the spec', () => {
+  const asked = newTestsAsk([missing('Regra nova'), missing('Fim')], 'cargo', true)
+
+  for (const text of [
+    'Crie os testes que faltam para estes cenários do OpenSpec:',
+    '(runner cargo)',
+    'procure um teste que já cubra o cenário. Se houver e cobrir só ele, renomeie-o',
+    'Se um teste cobre vários cenários ou domínios, mantenha-o',
+    'não altere código de produção',
+    'relate a divergência',
+    'sem criar um teste vazio',
+  ]) {
+    expect(asked).toContain(text)
+  }
+  expect(asked).not.toContain('Não há execução completa')
+  expect(newTestsAsk([missing('Regra nova')], 'cargo', true)).toContain('Crie o teste que falta para este cenário do OpenSpec:')
+})
+
+test('Cenário repetido no pedido: it names the other domain and makes the place mandatory', () => {
+  const asked = newTestsAsk([missing('Início', { repetido_em: ['proxy-http'] }), missing('Fim', { repetido_em: ['eventos'], sem_dominio: true })], 'cargo', true)
+
+  expect(asked).toContain('Lugar dos testes: módulo `regras`')
+  expect(asked).toMatch(/"Início": .* \(o nome se repete em proxy-http: o lugar é obrigatório\)$/m)
+  expect(asked).toMatch(/"Fim": .* \(o nome se repete em eventos: o lugar é obrigatório; já há teste com este nome, sem o domínio\)$/m)
+})
+
+test('Nome de cenário com arroba: no @, no quote and no line break from a name; only the spec.md is attached', () => {
+  const asked = newTestsAsk([missing('Lê @src/main.rs "agora"\ne depois', { nome_pedido: 'função `le`' })], 'cargo', true)
+
+  expect(asked).toContain(`- "Lê src/main.rs 'agora' e depois": função \`le\``)
+  expect(asked.match(/@/g)).toHaveLength(1)
+})
+
+test('a scenario of punctuation only has no possible name: the ask says it cannot be linked', () => {
+  expect(newTestsAsk([missing('???', { nome_pedido: '' })], 'cargo', true)).toContain('"???": o nome só tem pontuação e não pode ser ligado')
 })
 
 test('Projeto sem OpenSpec: the Specs sub-tab says so', async ($, on) => {
@@ -739,7 +1006,7 @@ test('Workbench pelo prompt: ctrl+x 7 (settings:periodWeek) opens the Workbench'
   await band.unmount()
 })
 
-test('Teclas na ajuda: the help lists t a x c f e y and the common l r [ ] 6 with the words of the map', async ($, on) => {
+test('Teclas na ajuda: the help lists t a x c n f e y and the common l r [ ] 6 with the words of the map', async ($, on) => {
   const w = testsWorld(on)
   const ui = await testsTabOf($, w)
 
@@ -752,6 +1019,7 @@ test('Teclas na ajuda: the help lists t a x c f e y and the common l r [ ] 6 wit
     'roda todos com cobertura',
     'Helix no arquivo do cursor',
     'envia ao agente a falha do cursor',
+    'pede ao agente os testes que faltam (Specs), sem enviar',
     'aciona a linha do cursor',
     'Testes (Execução · Cobertura · Lentos · Specs)',
   ]) {

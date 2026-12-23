@@ -1,0 +1,8 @@
+
+tests/a.test.ts:
+(pass) proxy-http > Lote com filtro [3.30ms]
+(pass) proxy-http > dentro > mais fundo [0.74ms]
+
+ 2 pass
+ 0 fail
+Ran 2 tests across 1 file. [0.17s]

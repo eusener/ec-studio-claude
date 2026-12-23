@@ -264,6 +264,7 @@ class Formatos(unittest.TestCase):
         falha = next(t for t in testes if t["estado"] == "falhou")
         self.assertEqual(falha["arquivo"], "src/__tests__/modulo1.test.ts")
         self.assertEqual(falha["nome"], "grupo 1 caso 1")
+        self.assertEqual(falha["titulo"], "caso 1")
         self.assertIn("Expected: 3", falha["mensagem"])
 
     def test_json_do_go(self) -> None:
@@ -617,6 +618,245 @@ class Specs(Raiz):
         self.assertEqual(specs["linhas"][0]["sem_teste"], ["Lote com filtro", "Ação de Ênfase"])
 
 
+# ── Ligação e testes novos (change create-tests-from-specs) ──────────────────
+
+
+class Ligacao(Raiz):
+    def spec(self, dominio: str, *cenarios: str) -> None:
+        self.arquivo(f"openspec/specs/{dominio}/spec.md", "### Requirement: R\n" + "".join(f"#### Scenario: {c}\n" for c in cenarios))
+
+    def delta(self, change: str, dominio: str, *cenarios: str) -> None:
+        self.arquivo(
+            f"openspec/changes/{change}/specs/{dominio}/spec.md",
+            "## ADDED Requirements\n### Requirement: Novo\n" + "".join(f"#### Scenario: {c}\n" for c in cenarios),
+        )
+
+    def painel(self, runner: str, *testes: tuple[str, str] | dict) -> dict[str, dict]:
+        """As linhas da sub-aba Specs com só esta execução no histórico."""
+        shutil.rmtree(self.raiz / "qualidade" / "execucoes", ignore_errors=True)
+        lista = [t if isinstance(t, dict) else {"arquivo": t[0], "nome": t[1], "id": t[1], "estado": "passou", "ms": 1.0, "mensagem": ""} for t in testes]
+        self.gravar(execucao("todos", lista, "2026-01-01T00-00-00-000", runner=runner))
+        return {l["nome"]: l for l in q.cmd_painel(self.raiz)["specs"]["linhas"]}
+
+    def cobertos(self, runner: str, *testes: tuple[str, str] | dict) -> set[str]:
+        linhas = self.painel(runner, *testes)
+        return {nome for nome, l in linhas.items() if l["com_teste"] == l["total"]}
+
+    # Títulos (D1)
+
+    def test_nome_com_o_prefixo_ou_o_grupo_do_runner(self) -> None:
+        """Nome com o prefixo ou o grupo do runner: a forma normal de cada um liga ao cenário."""
+        self.spec("issues", "Lote com filtro")
+        jest = {"arquivo": "a", "nome": "Issues lote com filtro", "titulo": "lote com filtro", "id": "x", "estado": "passou", "ms": 1.0, "mensagem": ""}
+        for runner, teste in [
+            ("pytest", ("t.py", "test_lote_com_filtro")),
+            ("phpunit", ("T.php", "test_lote_com_filtro")),
+            ("pest", ("T.php", "it lote com filtro")),
+            ("pest", ("T.php", "`Issues` → it lote com filtro")),
+            ("vitest", ("t.ts", "Issues > dentro > lote com filtro")),
+            ("claude-plugin", ("t.ts", "Issues > lote com filtro: ok")),
+            ("jest", jest),
+            ("go", ("pkg", "TestIssues/Lote_com_filtro")),
+            ("cargo", ("a.rs", "issues::tests::lote_com_filtro")),
+            ("outro", ("a", "Lote com filtro")),
+        ]:
+            with self.subTest(runner=runner, teste=teste):
+                self.assertEqual(self.cobertos(runner, teste), {"issues"})
+
+    def test_o_nome_inteiro_continua_ligando(self) -> None:
+        self.spec("a", "Grupo")
+        for runner, nome in [("vitest", "Grupo > x"), ("pest", "Grupo → x"), ("go", "Grupo/x"), ("jest", "Grupo x"), ("pytest", "grupo x"), ("phpunit", "grupo x")]:
+            with self.subTest(runner=runner):
+                self.assertEqual(self.cobertos(runner, ("f", nome)), {"a"})
+
+    def test_separador_e_prefixo_dentro_do_cenario(self) -> None:
+        self.spec("a", "Menu > Sair")
+        self.assertEqual(self.cobertos("vitest", ("f", "Grupo > Menu > Sair")), {"a"})
+        self.spec("a", "Teste vazio", "Test vazio")
+        self.assertEqual(self.cobertos("pytest", ("f", "test_teste_vazio"), ("f", "test_vazio")), {"a"})
+
+    def test_prefixo_so_como_palavra_e_modulo_nao_cobre(self) -> None:
+        self.spec("a", "inerario", "emunha")
+        self.assertEqual(self.painel("pest", ("f", "itinerario"))["a"]["com_teste"], 0)
+        self.assertEqual(self.painel("pytest", ("f", "testemunha"))["a"]["com_teste"], 0)
+        self.spec("a", "Regras")
+        self.assertEqual(self.painel("cargo", ("f", "regras::tests::outra"))["a"]["com_teste"], 0)
+        self.spec("a", "???")
+        self.assertEqual(self.painel("cargo", ("f", "a::b"))["a"]["com_teste"], 0)
+        self.assertEqual(self.cobertos("vitest", ("f", "??? some")), {"a"})
+
+    def test_jest_antigo_sem_titulo(self) -> None:
+        self.spec("a", "Lote com filtro")
+        self.assertEqual(self.painel("jest", ("f", "Issues lote com filtro"))["a"]["com_teste"], 0)
+        self.assertEqual(self.cobertos("jest", ("f", "lote com filtro")), {"a"})
+
+    def test_titulo_do_jest_chega_ao_historico(self) -> None:
+        self.arquivo("falso.py", "import pathlib, shutil, sys\n"
+                     f"alvo = pathlib.Path(sys.argv[1]); alvo.parent.mkdir(parents=True, exist_ok=True); shutil.copy({str(SAIDAS / 'jest.json')!r}, alvo)\n")
+        self.config(**{**q.RUNNERS["jest"], "runner": "jest", "comando": [sys.executable, "falso.py"], "args_resultado": ["{res}"]})
+        with mock.patch("sys.stdout"):
+            q.main(["rodar", "--tipo", "todos", "--raiz", str(self.raiz)])
+        gravado = json.loads(next((self.raiz / "qualidade/execucoes").glob("*.json")).read_text())
+        teste = next(t for t in gravado["testes"] if t["nome"] == "grupo 1 caso 1")
+        self.assertEqual(teste["titulo"], "caso 1")
+        self.assertEqual(q.filtro_falhados("jest", [teste]), q.filtro_falhados("jest", [{k: v for k, v in teste.items() if k != "titulo"}]))
+
+    # Domínio (D2)
+
+    def test_cenario_repetido_com_o_dominio_no_arquivo(self) -> None:
+        """Cenário repetido com o domínio no arquivo: conta só no domínio citado."""
+        self.spec("regras", "Início")
+        self.spec("proxy-http", "Início")
+        linhas = self.painel("cargo", ("src/regras/testes.rs", "testes::inicio"))
+        self.assertEqual((linhas["regras"]["com_teste"], linhas["proxy-http"]["com_teste"]), (1, 0))
+        falta = linhas["proxy-http"]["faltam"][0]
+        self.assertEqual((falta["repetido_em"], falta["sem_dominio"]), (["regras"], False))
+
+    def test_cenario_repetido_sem_o_dominio(self) -> None:
+        """Cenário repetido sem o domínio: não conta em nenhum, e diz por quê."""
+        self.spec("regras", "Início")
+        self.spec("proxy-http", "Início")
+        for arquivo in ("tests/geral.rs", "/fora/regras/x.rs", ""):
+            linhas = self.painel("cargo", (arquivo, "inicio"))
+            self.assertEqual([(l["com_teste"], l["faltam"][0]["sem_dominio"]) for l in linhas.values()], [(0, True), (0, True)])
+
+    def test_dominio_contido_em_outro(self) -> None:
+        """Domínio contido em outro: o trecho mais longo vale, mesmo sem o cenário nele."""
+        self.spec("proxy", "Início")
+        self.spec("proxy-http", "Início")
+        self.assertEqual(self.cobertos("cargo", ("tests/proxy_http.rs", "inicio")), {"proxy-http"})
+        self.spec("proxy-http", "Outro")
+        self.spec("regras", "Início")
+        self.assertEqual(self.cobertos("cargo", ("tests/proxy_http.rs", "inicio")), set())
+
+    def test_dominio_no_nome_e_outro_no_arquivo(self) -> None:
+        """Domínio no nome e outro no arquivo: vale o do nome; dois no mesmo lugar contam nos dois."""
+        self.spec("regras", "Banco lento")
+        self.spec("eventos", "Banco lento")
+        self.assertEqual(self.cobertos("cargo", ("tests/eventos.rs", "regras::banco_lento")), {"regras"})
+        self.assertEqual(self.cobertos("cargo", ("tests/x.rs", "regras::eventos::banco_lento")), {"regras", "eventos"})
+        self.assertEqual(self.cobertos("cargo", ("tests/x.rs", "banco_lento_em_eventos")), {"eventos"})
+
+    def test_cenario_de_um_dominio_so(self) -> None:
+        """Cenário de um domínio só: conta sem citar o domínio."""
+        self.spec("regras", "Regra nova")
+        self.assertEqual(self.cobertos("cargo", ("tests/geral.rs", "regra_nova")), {"regras"})
+
+    def test_rascunho_de_change_com_o_mesmo_cenario(self) -> None:
+        """Rascunho de change com o mesmo cenário: a spec principal não perde a contagem."""
+        self.spec("regras", "Início")
+        self.delta("nova", "painel", "Início")
+        self.delta("outra", "regras", "Início")
+        linhas = self.painel("cargo", ("tests/geral.rs", "inicio"))
+        self.assertEqual({n: l["com_teste"] for n, l in linhas.items()}, {"regras": 1, "nova": 0, "outra": 1})
+        self.assertEqual(linhas["nova"]["faltam"][0]["repetido_em"], ["regras"])
+
+    def test_dominio_no_grupo_em_camelcase_e_aninhado(self) -> None:
+        self.spec("proxy-http", "Início")
+        self.spec("identity/user-auth", "Início")
+        jest = {"arquivo": "a.ts", "nome": "proxy-http Início", "titulo": "Início", "id": "x", "estado": "passou", "ms": 1.0, "mensagem": ""}
+        self.assertEqual(self.cobertos("jest", jest), {"proxy-http"})
+        self.assertEqual(self.cobertos("vitest", ("a.ts", "proxy-http > Início")), {"proxy-http"})
+        self.assertEqual(self.cobertos("phpunit", ("tests/ProxyHttpTest.php", "test_inicio")), {"proxy-http"})
+        self.assertEqual(self.cobertos("go", ("pkg", "TestProxyHttp/Início")), {"proxy-http"})
+        self.assertEqual(self.cobertos("pytest", ("tests/identity/test_user_auth.py", "test_inicio")), set())
+        self.assertEqual(self.cobertos("pytest", ("tests/identity/user_auth.py", "test_inicio")), {"identity/user-auth"})
+
+    def test_o_nome_do_cenario_nao_cita_o_dominio(self) -> None:
+        self.spec("regras", "Regras vazias")
+        self.spec("eventos", "Regras vazias")
+        self.assertEqual(self.cobertos("cargo", ("tests/geral.rs", "regras_vazias")), set())
+        self.assertEqual(self.cobertos("cargo", ("tests/geral.rs", "regras_vazias_regras")), {"regras"})
+
+    # Nome pedido (D5)
+
+    def test_nome_e_lugar_por_runner(self) -> None:
+        """Nome no runner do projeto e Runner desconhecido."""
+        esperado = {
+            "cargo": ("função `lote_com_filtro`", "módulo `proxy_http`"),
+            "pytest": ("função `test_lote_com_filtro`", "arquivo `test_proxy_http.py`"),
+            "phpunit": ("método `test_lote_com_filtro`", "arquivo `ProxyHttpTest.php`"),
+            "go": ('`t.Run("Lote com filtro", …)`', "função `TestProxyHttp`"),
+            "outro": ('título "Lote com filtro"', "arquivo com `proxy-http` no nome"),
+        }
+        for runner in ("pest", "vitest", "jest", "claude-plugin"):
+            esperado[runner] = ('título "Lote com filtro"', 'grupo `describe("proxy-http", …)`')
+        for runner, par in esperado.items():
+            with self.subTest(runner=runner):
+                self.assertEqual(q._pedido("Lote com filtro", "proxy-http", runner), par)
+        self.assertEqual(q.lugar_de_teste("identity/user-auth", "cargo"), "identity_user_auth")
+        self.assertEqual(q.lugar_de_teste("identity/user-auth", "go"), "TestIdentityUserAuth")
+        self.assertEqual(q.nome_de_teste("3 falhas", "cargo"), "test_3_falhas")
+        self.assertEqual(q.nome_de_teste("Match", "cargo"), "test_match")
+        for runner in ("cargo", "pytest", "phpunit"):
+            self.assertEqual(q._pedido("???", "a", runner)[0], "")
+        self.assertEqual(q._pedido('Diz "oi"\tcom @src/main.rs', "a", "vitest")[0], "título \"Diz 'oi' com src/main.rs\"")
+
+    def test_nome_pedido_liga_ao_cenario(self) -> None:
+        """Nome pedido liga ao cenário: em cada runner, no formato que ele grava, só no domínio pedido."""
+        # O formato de cada runner sai das saídas reais de fixtures/saidas.
+        def gravado(runner: str, nome: str, lugar: str) -> tuple[str, str] | dict:
+            if runner == "cargo":
+                return "src/lib.rs", f"{lugar}::{nome}"
+            if runner in ("pytest", "phpunit"):
+                return f"tests/{lugar}", nome
+            if runner == "go":
+                return "pkg", f"{lugar}/{nome.replace(' ', '_')}"
+            if runner == "pest":
+                return "tests/ATest.php", f"`{lugar}` → {nome}"
+            if runner in ("vitest", "claude-plugin"):
+                return "tests/a.test.ts", f"{lugar} > {nome}"
+            if runner == "jest":
+                return {"arquivo": "a.test.ts", "nome": f"{lugar} {nome}", "titulo": nome, "id": nome, "estado": "passou", "ms": 1.0, "mensagem": ""}
+            return f"tests/{lugar}.x", nome
+
+        for dominio, outro in [("proxy-http", "regras"), ("proxy", "proxy-http"), ("identity/user-auth", "user-auth")]:
+            for cenario in ["Início", "3 falhas", "Match", "Teste a/b > c :: d", "Avisa user@host → fim", "`e` na lista, com \"aspas\""]:
+                for pasta in (dominio, outro):
+                    self.spec(pasta, cenario)
+                for runner in [*q.RUNNERS, "outro"]:
+                    with self.subTest(runner=runner, dominio=dominio, cenario=cenario):
+                        teste = gravado(runner, q.nome_de_teste(cenario, runner), q.lugar_de_teste(dominio, runner))
+                        self.assertEqual(self.cobertos(runner, teste), {dominio})
+            shutil.rmtree(self.raiz / "openspec")
+
+    def test_formato_real_dos_grupos(self) -> None:
+        """Pest, PHPUnit e claude plugin test com grupo, capturados em 2026-12-23."""
+        self.spec("proxy-http", "Lote com filtro")
+        self.spec("regras", "Lote com filtro")
+        pest = q.ler_junit(saida("pest-describe.xml"), RAIZ_FIXTURE, "pest")
+        self.assertEqual([t["nome"] for t in pest], ["`proxy-http` → it lote com filtro", "`proxy-http` → Início @x", "`proxy-http` → `dentro` → mais fundo"])
+        phpunit = q.ler_junit(saida("phpunit-junit.xml"), RAIZ_FIXTURE, "phpunit")
+        self.assertEqual([(t["arquivo"], t["nome"]) for t in phpunit], [("tests/Unit/ProxyHttpTest.php", "test_lote_com_filtro")])
+        plugin = q.ler_bun(saida("claude-plugin-describe.txt"))
+        self.assertEqual([t["nome"] for t in plugin], ["proxy-http > Lote com filtro", "proxy-http > dentro > mais fundo"])
+        for runner, testes in (("pest", pest), ("phpunit", phpunit), ("claude-plugin", plugin)):
+            with self.subTest(runner=runner):
+                self.assertEqual(self.cobertos(runner, *testes), {"proxy-http"})
+
+    # Dados (D3)
+
+    def test_faltam(self) -> None:
+        self.config(runner="cargo")
+        self.spec("export", "Velho")
+        self.delta("add-export", "export", "Exporta vazio", "Filtra datas")
+        self.delta("add-export", "lista", "Exporta vazio")
+        linha = self.painel("cargo", ("a", "filtra_datas"))["add-export"]
+        self.assertEqual((linha["total"], linha["com_teste"], linha["sem_teste"]), (3, 1, ["Exporta vazio", "Exporta vazio"]))
+        self.assertEqual(
+            linha["faltam"][0],
+            {"cenario": "Exporta vazio", "dominio": "export", "requisito": "Novo", "arquivo": "openspec/changes/add-export/specs/export/spec.md",
+             "repetido_em": ["lista"], "sem_dominio": False, "nome_pedido": "função `exporta_vazio`", "lugar": "módulo `export`"},
+        )
+        self.assertEqual(linha["faltam"][1]["arquivo"], "openspec/changes/add-export/specs/lista/spec.md")
+
+    def test_faltam_sem_execucao_completa(self) -> None:
+        self.spec("a", "Um", "Dois")
+        linha = q.cmd_painel(self.raiz)["specs"]["linhas"][0]
+        self.assertIsNone(linha["com_teste"])
+        self.assertEqual([f["cenario"] for f in linha["faltam"]], ["Um", "Dois"])
+
+
 # ── Cargo (change cargo-test-runner) ─────────────────────────────────────────
 
 CARGO_T = ["cargo", "test", "--workspace", "--no-fail-fast"]
@@ -954,13 +1194,13 @@ class Cargo(Raiz):
         self.assertFalse(q.cmd_painel(self.raiz)["lentos_sem_tempo"])
 
     def test_cenario_pelo_nome_da_funcao_rust(self) -> None:
-        """Cenário pelo nome da função Rust: sem acentos nem pontuação, e só no cargo."""
+        """Cenário pelo nome da função Rust: sem acentos nem pontuação, em qualquer runner."""
         self.arquivo("openspec/specs/aba/spec.md", "#### Scenario: Execução: só o que falhou\n#### Scenario: ???\n")
         nome = "aba::tests::execucao_so_o_que_falhou"
         self.gravar(execucao("todos", [do_cargo(nome, estado="passou")], "2026-01-01T00-00-00-000", runner="cargo"))
         self.assertEqual(q.cmd_painel(self.raiz)["specs"]["linhas"][0]["sem_teste"], ["???"])
         self.gravar(execucao("todos", [("a", "execucao_so_o_que_falhou", "passou")], "2026-01-02T00-00-00-000"))
-        self.assertEqual(q.cmd_painel(self.raiz)["specs"]["linhas"][0]["com_teste"], 0)
+        self.assertEqual(q.cmd_painel(self.raiz)["specs"]["linhas"][0]["com_teste"], 1)
 
     def test_execucao_sem_resultado_nao_apaga_a_contagem(self) -> None:
         """Execução sem resultado não apaga a contagem: vale a última completa com resultado."""

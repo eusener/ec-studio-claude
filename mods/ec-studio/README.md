@@ -300,12 +300,12 @@ O argv é `comando` + `args_resultado`; no `c`, `comando_cobertura` + `args_resu
 - `a` e `x` rodam só os pacotes envolvidos. O cargo não filtra um doctest sozinho nem a raiz de um crate: nesses casos rodam outros testes junto, e a aba avisa `o cargo não separa esses testes: rodaram outros junto`. Um teste que não existe mais também vira aviso.
 - `c` precisa do `cargo-llvm-cov` (testado com a versão 0.9.4) e do componente `llvm-tools` do rustup. O painel diz o que falta e não instala nada. Os doctests não rodam com cobertura, então um `x` logo depois de um `c` não repete um doctest que falhava antes.
 - O `cargo test` estável não informa o tempo de cada teste: a sub-aba Lentos diz isso, e só lista os instáveis.
-- Na sub-aba Specs, um teste se liga ao cenário pelo nome da função: `lote_com_filtro` cobre `Lote com filtro`, sem distinguir acentos nem pontuação.
+- Na sub-aba Specs, um teste se liga ao cenário pelo nome da função, sem os módulos: `lote_com_filtro` cobre `Lote com filtro`.
 - A primeira compilação de um projeto grande pode passar dos 10 minutos. Rode `cargo test --no-run` antes, no terminal.
 
 **A aprovação.** Um config que o painel não gravou (veio num clone, por exemplo) ou que mudou desde a última vez pede dois toques: o primeiro mostra `rodar <argv completo>? t de novo confirma`, e o segundo aprova e roda. A aprovação fica neste computador, fora do repositório, pelo hash do arquivo: os 20 hashes mais recentes de cada projeto. Se o config mudar entre o segundo toque e o começo da execução, nada roda, e a aba diz `o config mudou desde a confirmação`.
 
-**As teclas.** `t` roda todos os testes; `a` roda os do arquivo de teste do cursor (nas sub-abas Execução e Lentos); `x` roda só os que falharam na execução mais recente, com os nomes passados ao filtro do runner como texto literal; `c` roda todos com cobertura. `f` filtra a lista, `e` abre no Helix o arquivo do cursor (o de teste, o de código em Cobertura, o `spec.md` em Specs), `y` (ou `@`) põe no prompt o nome, o arquivo e a mensagem inteira da falha do cursor, e `r` relê `qualidade/` sem rodar nada. O `claude plugin test` só roda a suíte inteira: `a` e `x` rodam tudo, com aviso.
+**As teclas.** `t` roda todos os testes; `a` roda os do arquivo de teste do cursor (nas sub-abas Execução e Lentos); `x` roda só os que falharam na execução mais recente, com os nomes passados ao filtro do runner como texto literal; `c` roda todos com cobertura. `f` filtra a lista, `e` abre no Helix o arquivo do cursor (o de teste, o de código em Cobertura, o `spec.md` em Specs), `n` põe no prompt o pedido dos testes que faltam (na sub-aba Specs), `y` (ou `@`) põe no prompt o nome, o arquivo e a mensagem inteira da falha do cursor, e `r` relê `qualidade/` sem rodar nada. O `claude plugin test` só roda a suíte inteira: `a` e `x` rodam tudo, com aviso.
 
 Roda uma execução por vez no projeto, contando todas as sessões, com no máximo 10 minutos (o script encerra a suíte aos 585 segundos). Enquanto roda, a aba mostra `rodando <runner>…`, e outra tecla de execução não começa nada. Fechar ou recolher o painel não para a execução, e um toast diz como ela terminou. Passado o limite, o runner e os processos filhos dele são encerrados, a execução fica gravada com os testes lidos até ali, e a aba diz `a execução passou de 10 minutos`.
 
@@ -314,7 +314,21 @@ Roda uma execução por vez no projeto, contando todas as sessões, com no máxi
 - **Execução**: `<p> passaram · <f> falharam · <s> pulados · <duração>` e os arquivos de teste, primeiro os que têm falha. `l` abre os testes do arquivo, e o cursor num teste que falhou mostra a primeira linha da falha. Um comando que sai com erro sem resultado mostra `o comando saiu com <código> sem resultado` e as primeiras linhas da saída.
 - **Cobertura**: a cobertura de linhas (`72,6% das linhas · +1,2 pp`, comparada com a execução com cobertura anterior só quando o runner e o argv são os mesmos; senão, `sem comparação: o comando mudou`) e os arquivos do menos coberto para o mais, com as linhas sem cobertura do arquivo do cursor. Sem a ferramenta de cobertura, a aba diz o que instalar: xdebug ou pcov (Pest e PHPUnit), `@vitest/coverage-v8`, pytest-cov, cargo-llvm-cov ou llvm-tools. Com uma causa que ela não reconhece, diz `o comando não gravou a cobertura` e mostra o começo da saída.
 - **Lentos**: os 10 testes mais lentos da última execução de todos (a com cobertura fica de fora) e, embaixo, os instáveis: os que trocaram de resultado pelo menos duas vezes nas 10 execuções completas mais recentes, com quantas vezes passaram e falharam.
-- **Specs**: cada spec principal e cada change ativa do OpenSpec com `<k> de <n> cenários com teste`; `l` lista os sem teste. Um cenário tem teste quando o título de algum teste da última execução completa começa com o nome dele, sem distinguir maiúsculas nem a forma dos acentos. Sem OpenSpec, a sub-aba diz `este projeto não usa OpenSpec`.
+- **Specs**: cada spec principal e cada change ativa do OpenSpec com `<k> de <n> cenários com teste`; `l` lista os sem teste, e o cursor anda por eles. Um cenário tem teste quando o título de algum teste da última execução completa começa com o nome dele. Sem OpenSpec, a sub-aba diz `este projeto não usa OpenSpec`.
+
+**Criar os testes que faltam.** Na sub-aba Specs, `n` (ou o botão `criar <n> testes`, embaixo da linha do cursor) põe no prompt o pedido dos testes, sem enviar: numa spec ou change, os de todos os cenários sem teste, mesmo com o filtro ativo; num cenário, só o dele. Você revisa e envia. O pedido traz o nome e o lugar de cada teste no runner do projeto, e manda escrever só testes: se um falhar porque o código não cumpre a spec, o agente relata, sem corrigir o código nem afrouxar o teste. A contagem muda depois de um `t`.
+
+**Como um teste se liga ao cenário.** Pelo começo do título, sem distinguir maiúsculas, acentos, `_`, espaços nem pontuação. O grupo em que o teste está e o prefixo do runner podem ficar de fora:
+
+| Runner | Liga ao cenário `Lote com filtro` | Como citar o domínio `proxy-http` |
+|---|---|---|
+| `cargo` | função `lote_com_filtro` | módulo `proxy_http` |
+| pytest | `test_lote_com_filtro` | arquivo `test_proxy_http.py` |
+| PHPUnit | `test_lote_com_filtro` | arquivo `ProxyHttpTest.php` |
+| Go | `t.Run("Lote com filtro", …)` | função `TestProxyHttp` |
+| Pest, Vitest, Jest, `claude plugin test` | título `Lote com filtro` (no Pest, também com `it`) | `describe("proxy-http", …)` |
+
+O domínio é a pasta da spec em `openspec/specs/`. Ele só é preciso quando o mesmo nome de cenário existe em mais de uma spec: aí o teste conta só na que ele cita, no nome, no grupo ou no caminho do arquivo. Se não cita nenhuma, não conta, e o cenário diz `há teste com este nome, sem o domínio`. O nome vale antes do caminho. Uma change ativa não muda a contagem das specs principais.
 
 **O histórico.** Cada execução vira um arquivo `qualidade/execucoes/<data-hora>.json`, gravado de uma vez. O painel guarda as 30 execuções mais recentes e apaga as mais antigas, mas nunca a última de todos nem a última com cobertura. Ao abrir a aba, e com `r`, ele lê o histórico de lá; depois de reiniciar o Claude Code, a aba mostra a execução mais recente sem rodar nada. `qualidade/execucoes/` e o `config.json` são versionados; `qualidade/tmp/` fica fora do git.
 
@@ -328,7 +342,7 @@ O Workbench abre o ec-studio na janela inteira, com duas colunas: a lista da aba
 - em Diffs, o diff;
 - em Specs, o detalhe da change, o documento ou a issue;
 - na sub-aba Manual da aba Projeto, o detalhe do item do cursor, inteiro;
-- na aba Testes, a mensagem inteira da falha, os testes de um arquivo, a cobertura de um arquivo com as faixas de linhas sem cobertura, ou os cenários sem teste de uma spec.
+- na aba Testes, a mensagem inteira da falha, os testes de um arquivo, a cobertura de um arquivo com as faixas de linhas sem cobertura, os cenários sem teste de uma spec, ou o domínio, o requisito e o `spec.md` de um cenário.
 
 Mover o cursor (`j`, `k`) troca o item da direita. As abas, o cursor, as teclas e o estado são os mesmos da doca. Git e o Resumo da aba Projeto ficam numa coluna só.
 
@@ -499,6 +513,7 @@ Na sub-aba Manual (o Resumo não tem teclas próprias):
 | `c` | roda todos com cobertura |
 | `f` | filtra a lista da sub-aba |
 | `e` | abre no Helix o arquivo do cursor |
+| `n` | na sub-aba Specs, põe no prompt o pedido dos testes que faltam, sem enviar |
 | `y` / `@` | põe no prompt a falha do cursor |
 | `r` | relê `qualidade/` |
 

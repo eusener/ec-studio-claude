@@ -6,7 +6,7 @@
 // Drawing reads the `tests` atom and runs nothing.
 import type { EngineInterface, RenderChildren } from 'claude-code'
 
-import type { TestCase, TestRun, TestsPanel, TestsState, View } from '../../types'
+import type { MissingScenario, TestCase, TestRun, TestsPanel, TestsState, View } from '../../types'
 import { toPrompt } from '../agent.js'
 import { openHelix } from '../helix.js'
 import { ICON } from '../icons.js'
@@ -15,6 +15,7 @@ import { filterOf } from '../pane/filter.js'
 import { compactRoot } from '../project/tab.js'
 import { patch } from '../repo.js'
 import { TONE } from '../ui-kit.js'
+import { newTestsAsk } from './ask.js'
 import { NOT_A_FILE, NO_RUNNER, argvText, countsText, pressRun, shortOf } from './run.js'
 import type { RunKind } from './run.js'
 import { patchTests } from './state.js'
@@ -27,6 +28,10 @@ export const DETAIL_LINES = 8
 export const NO_FULL_RUN = 'nenhuma execução completa ainda: t roda todos os testes'
 const NO_TIMES = 'o runner não informa o tempo de cada teste'
 export const NO_OPENSPEC = 'este projeto não usa OpenSpec'
+/** What `n` says on a spec with nothing to create. */
+export const NONE_MISSING = 'nenhum cenário sem teste'
+/** A scenario whose name repeats across domains, with a test that names none of them. */
+export const NO_DOMAIN = 'há teste com este nome, sem o domínio'
 
 type Line = { text: string; color?: string }
 
@@ -86,6 +91,27 @@ export const fileKey = (arquivo: string): string => `file:${arquivo}`
 export const testKey = (arquivo: string, nome: string): string => `test:${arquivo}::${nome}`
 export const specKey = (tipo: string, nome: string): string => `spec:${tipo}:${nome}`
 
+type SpecLine = TestsPanel['specs']['linhas'][number]
+
+/** A scenario's row: by names, not by position, so the cursor stays on it after a read. */
+export const scenarioKey = (line: SpecLine, one: MissingScenario): string => `cen:${line.tipo}:${line.nome}|${one.dominio}|${one.cenario}`
+
+/** The spec or change of a `spec:` or `cen:` row, and the scenarios with no test the row stands for. */
+export const missingOf = (panel: TestsPanel, key: string): { line: SpecLine; missing: MissingScenario[] } | undefined => {
+  for (const line of panel.specs.linhas) {
+    if (specKey(line.tipo, line.nome) === key) {
+      return { line, missing: line.faltam }
+    }
+    const one = key.startsWith('cen:') ? line.faltam.find(each => scenarioKey(line, each) === key) : undefined
+
+    if (one !== undefined) {
+      return { line, missing: [one] }
+    }
+  }
+
+  return undefined
+}
+
 /** What a row key names: its kind and the rest (`test:a.php::nome` → ['test', 'a.php::nome']). */
 const splitKey = (key: string): [string, string] => {
   const at = key.indexOf(':')
@@ -118,6 +144,9 @@ export const fileOfRow = (panel: TestsPanel, key: string): string => {
   }
   if (kind === 'spec') {
     return panel.specs.linhas.find(one => specKey(one.tipo, one.nome) === key)?.arquivo ?? ''
+  }
+  if (kind === 'cen') {
+    return missingOf(panel, key)?.missing[0]?.arquivo ?? ''
   }
 
   return ''
@@ -236,7 +265,9 @@ function rowsOf($: Engine, ctx: PaneCtx, panel: TestsPanel, filter: string, hasD
     })
   } else {
     for (const one of panel.specs.linhas) {
-      if (!has(needle, one.nome)) {
+      const scenarios = one.faltam.filter(each => has(needle, one.nome) || has(needle, each.cenario))
+
+      if (!has(needle, one.nome) && scenarios.length === 0) {
         continue
       }
       const key = specKey(one.tipo, one.nome)
@@ -257,12 +288,41 @@ function rowsOf($: Engine, ctx: PaneCtx, panel: TestsPanel, filter: string, hasD
             <Text color={one.com_teste === null ? TONE.dim : isWhole ? TONE.ok : TONE.warn}>{` · ${count}`}</Text>
           </Text>
         ),
-        under: hasDetail && isOpen ? scenarioLines(one.sem_teste, one.com_teste === null) : undefined,
+        under: hasDetail ? specLines(one, isOpen, cursor === key) : undefined,
       })
+      if (!isOpen) {
+        continue
+      }
+      const isMixed = new Set(one.faltam.map(each => each.dominio)).size > 1
+
+      for (const each of scenarios) {
+        rows.push({
+          key: scenarioKey(one, each),
+          indent: 2,
+          line: (
+            <Text>
+              {each.cenario}
+              {isMixed && <Text color={TONE.dim}>{` · ${each.dominio}`}</Text>}
+              {each.sem_dominio && <Text color={TONE.warn}>{` · ${NO_DOMAIN}`}</Text>}
+            </Text>
+          ),
+        })
+      }
     }
   }
 
   return rows
+}
+
+/** Under a spec's row in the dock: the caption of its open list, and how many tests lack the domain. */
+const specLines = (one: SpecLine, isOpen: boolean, isOnCursor: boolean): Line[] | undefined => {
+  const homeless = one.faltam.filter(each => each.sem_dominio).length
+  const lines = [
+    ...(isOnCursor && homeless > 0 ? [{ text: `${homeless} com teste sem o domínio`, color: TONE.warn }] : []),
+    ...(isOpen ? scenarioLines(one.sem_teste, one.com_teste === null).slice(0, 1) : []),
+  ]
+
+  return lines.length > 0 ? lines : undefined
 }
 
 /** The scenarios with no test, as lines. */
@@ -335,6 +395,21 @@ export const detailLinesOf = (panel: TestsPanel, key: string): Line[] => {
     const one = panel.specs.linhas.find(line => specKey(line.tipo, line.nome) === key)
 
     return one === undefined ? [] : [{ text: one.arquivo, color: TONE.dim }, ...scenarioLines(one.sem_teste, one.com_teste === null)]
+  }
+  if (kind === 'cen') {
+    const one = missingOf(panel, key)?.missing[0]
+
+    return one === undefined
+      ? []
+      : [
+          { text: one.cenario, color: TONE.fg },
+          { text: `domínio: ${one.dominio}`, color: TONE.fg },
+          ...(one.requisito === '' ? [] : [{ text: `requisito: ${one.requisito}`, color: TONE.fg }]),
+          { text: one.arquivo, color: TONE.dim },
+          ...(one.nome_pedido === '' ? [] : [{ text: `teste: ${one.nome_pedido}, ${one.lugar}`, color: TONE.dim }]),
+          ...(one.repetido_em.length === 0 ? [] : [{ text: `o nome se repete em ${one.repetido_em.join(', ')}`, color: TONE.warn }]),
+          ...(one.sem_dominio ? [{ text: NO_DOMAIN, color: TONE.warn }] : []),
+        ]
   }
 
   return []
@@ -431,6 +506,22 @@ export function testsTab($: Engine, ctx: PaneCtx, state: TestsState, hasDetail: 
   const label = (key: string, words: string) => (chosen.armed === `tests-${key}` ? `${key} de novo roda` : words)
   const target = runTargetOf(panel, chosen)
 
+  const wanted = chosen.testsSubtab === 'specs' ? missingOf(panel, chosen.cursor) : undefined
+  const createTests = async () => {
+    if (wanted === undefined || wanted.missing.length === 0) {
+      await patchTests($, { notice: NONE_MISSING, confirm: '' })
+
+      return
+    }
+    await patchTests($, { notice: '', confirm: '' })
+    await toPrompt($, newTestsAsk(wanted.missing, runner, wanted.line.com_teste !== null))
+  }
+
+  // First: the narrow legend cuts the last ones, and here this is the key to see.
+  if (wanted !== undefined && panel.config_erro === null && panel.config !== null) {
+    tabKey('new-tests', 'n', 'criar testes', createTests)
+  }
+
   if (panel.config_erro === null && panel.config !== null) {
     tabKey('tests-all', 't', label('t', 'todos'), run('todos'))
     tabKey(
@@ -516,6 +607,15 @@ export function testsTab($: Engine, ctx: PaneCtx, state: TestsState, hasDetail: 
         {row.indent !== undefined && <Text>{' '.repeat(row.indent)}</Text>}
         <Text wrap="truncate-end">{row.line as never}</Text>
       </Button>
+      {row.key === chosen.cursor && wanted !== undefined && wanted.missing.length > 0 && (
+        <Box key="t-new-tests" paddingLeft={4}>
+          <Button key="act-new-tests" plain onPress={createTests}>
+            <Text color={TONE.brand}>
+              {row.key.startsWith('cen:') || wanted.missing.length === 1 ? 'criar o teste' : `criar ${wanted.missing.length} testes`}
+            </Text>
+          </Button>
+        </Box>
+      )}
       {row.under !== undefined && detailBox(row.key, row.under)}
     </Box>
   )

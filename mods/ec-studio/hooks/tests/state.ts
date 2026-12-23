@@ -27,7 +27,7 @@ export const NO_PYTHON = 'a aba Testes precisa do python3: instale o python3 (3.
 
 export const EMPTY_TESTS: TestsState = { isRead: false, isLoading: false, panel: null, error: '', running: '', notice: '', confirm: '', at: 0 }
 
-const tests = atom({ plugin: 'ec-studio', key: 'tests' } as const, EMPTY_TESTS, { shape: 'tests-1' })
+const tests = atom({ plugin: 'ec-studio', key: 'tests' } as const, EMPTY_TESTS, { shape: 'tests-2' })
 
 export function readTests($: Engine): Promise<TestsState> {
   return read($, tests)

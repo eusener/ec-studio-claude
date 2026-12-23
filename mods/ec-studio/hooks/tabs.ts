@@ -230,6 +230,7 @@ export const TAB_KEYS: Readonly<Record<Tab | 'issues' | 'ci' | 'security', reado
     { key: 'c', words: 'roda todos com cobertura' },
     { key: 'f', words: 'filtro' },
     { key: 'e', words: 'Helix no arquivo do cursor' },
+    { key: 'n', words: 'pede ao agente os testes que faltam (Specs), sem enviar' },
     { key: 'y', words: 'envia ao agente a falha do cursor' },
     { key: '@', words: 'envia ao agente' },
   ],

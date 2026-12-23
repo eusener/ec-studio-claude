@@ -536,9 +536,11 @@ def ler_jest(texto: str, raiz: Path) -> list[dict[str, Any]]:
             testes.append(_teste(arquivo, "(o arquivo não carregou)", "falhou", None, resultado.get("message", "")))
         for a in afirmacoes:
             nome = a.get("fullName") or a.get("title", "")
-            testes.append(
-                _teste(arquivo, nome, estados.get(a.get("status", ""), "pulado"), a.get("duration"), "\n".join(a.get("failureMessages") or []))
-            )
+            teste = _teste(arquivo, nome, estados.get(a.get("status", ""), "pulado"), a.get("duration"), "\n".join(a.get("failureMessages") or []))
+            # O fullName junta grupo e título só com um espaço: o título à parte liga o teste ao cenário.
+            if a.get("title"):
+                teste["titulo"] = a["title"]
+            testes.append(teste)
     return testes
 
 
@@ -1279,67 +1281,258 @@ def cobertura_painel(execucoes: list[dict[str, Any]]) -> dict[str, Any] | None:
 
 
 _SECAO = re.compile(r"^##\s+(ADDED|MODIFIED|REMOVED|RENAMED)\s+Requirements\s*$", re.I)
+_REQUISITO = re.compile(r"^###\s+Requirement:\s*(.+?)\s*$")
 _CENARIO = re.compile(r"^####\s+Scenario:\s*(.+?)\s*$")
 
 
-def cenarios_de(texto: str, delta: bool) -> list[str]:
-    nomes: list[str] = []
+def cenarios_de(texto: str, delta: bool) -> dict[str, str]:
+    """Cada cenário e o requisito dele, na ordem do arquivo; um nome repetido fica com o primeiro."""
+    achados: dict[str, str] = {}
     secao = None
+    requisito = ""
     for linha in texto.splitlines():
         cabecalho = _SECAO.match(linha)
         if cabecalho:
             secao = cabecalho.group(1).upper()
+            requisito = ""
             continue
         if linha.startswith("## "):
             secao = None
+        dono = _REQUISITO.match(linha)
+        if dono:
+            requisito = dono.group(1)
         achado = _CENARIO.match(linha)
         if achado and (not delta or secao in ("ADDED", "MODIFIED")):
-            nomes.append(achado.group(1))
-    return list(dict.fromkeys(nomes))
+            achados.setdefault(achado.group(1), requisito)
+    return achados
 
 
 def _so_palavras(texto: str) -> str:
-    """Sem acentos, e com `_`, espaços e pontuação iguais: um cenário e um nome de função (cargo, D9)."""
+    """Sem acentos, e com `_`, espaços e pontuação iguais: um cenário e um nome de função."""
     sem_acentos = "".join(c for c in unicodedata.normalize("NFD", texto.casefold()) if not unicodedata.combining(c))
     return re.sub(r"[\W_]+", " ", sem_acentos).strip()
 
 
-def specs_painel(raiz: Path, execucoes: list[dict[str, Any]]) -> dict[str, Any]:
+# ── Ligação entre teste e cenário (change create-tests-from-specs) ───────────
+
+# O que separa o grupo do título no nome gravado, e a palavra que o runner põe antes dele (D1).
+SEPARADOR = {"vitest": " > ", "claude-plugin": " > ", "pest": " → ", "go": "/", "cargo": "::"}
+PREFIXO = {"cargo": "test", "phpunit": "test", "pytest": "test", "go": "test", "pest": "it"}
+
+
+def _titulos(teste: dict[str, Any], runner: str) -> list[tuple[str, str]]:
+    """As formas do título, da mais curta à mais longa: (o que vem antes no nome, a forma)."""
+    nome = teste["nome"]
+    separador = SEPARADOR.get(runner)
+    cortes = [0]
+    if separador:
+        cortes += [m.end() for m in re.finditer(re.escape(separador), nome)]
+    if runner == "cargo":
+        # Só a função: um módulo com o nome do cenário não o cobre.
+        cortes = cortes[-1:]
+    formas = [(nome[:c], nome[c:]) for c in reversed(cortes)]
+    titulo = teste.get("titulo")
+    if runner == "jest" and titulo:
+        formas.insert(0, (nome[: -len(titulo)] if nome.endswith(titulo) else nome, titulo))
+    return formas
+
+
+def _sem_prefixo(palavras: str, runner: str) -> str:
+    prefixo = PREFIXO.get(runner)
+    return palavras[len(prefixo) + 1 :] if prefixo and palavras.startswith(prefixo + " ") else palavras
+
+
+def _resto(forma: str, alvo: str, runner: str) -> str:
+    """O que a forma traz depois do cenário, como foi escrito."""
+    for fim in range(len(forma) + 1):
+        lido = _so_palavras(forma[:fim])
+        if lido.startswith(alvo) or _sem_prefixo(lido, runner).startswith(alvo):
+            return forma[fim:]
+    return ""
+
+
+_CAMELO = re.compile(r"(?<=[a-z0-9à-ÿ])(?=[A-ZÀ-Þ])|(?<=[A-ZÀ-Þ])(?=[A-ZÀ-Þ][a-zà-ÿ])")
+
+
+def _citados(texto: str, dominios: list[str]) -> set[str]:
+    """Os domínios em palavras inteiras no texto; o trecho de um não serve a outro contido nele (D2)."""
+    resto = f" {_so_palavras(_CAMELO.sub(' ', texto))} "
+    achados = set()
+    for dominio in sorted(dominios, key=lambda d: -len(_so_palavras(d))):
+        palavras = _so_palavras(dominio)
+        if palavras and f" {palavras} " in resto:
+            achados.add(dominio)
+            resto = resto.replace(f" {palavras} ", " | ")
+    return achados
+
+
+class _Ligacao:
+    """Os testes de uma execução completa, prontos para dizer quais cobrem um cenário."""
+
+    def __init__(self, execucao: dict[str, Any]) -> None:
+        self.runner = str(execucao.get("runner", ""))
+        self.testes = []
+        for teste in execucao["testes"]:
+            if teste["nome"] in SINTETICAS:
+                continue
+            formas = []
+            for antes, forma in _titulos(teste, self.runner):
+                palavras = _so_palavras(forma)
+                formas.append((antes, forma, palavras, _sem_prefixo(palavras, self.runner)))
+            self.testes.append((teste, normalizar(teste["nome"]), formas))
+
+    def _sobras(self, cenario: str) -> list[tuple[str, str, str]]:
+        """Por teste com o nome do cenário: o arquivo, e o que o nome traz antes e depois dele."""
+        alvo = _so_palavras(cenario)
+        if alvo == "":
+            # Um cenário só de pontuação: vale o nome inteiro, menos numa função Rust.
+            texto = normalizar(cenario)
+            if self.runner == "cargo" or texto == "":
+                return []
+            return [(t["arquivo"], "", nome[len(texto) :]) for t, nome, _ in self.testes if nome.startswith(texto)]
+        achados = []
+        for teste, _, formas in self.testes:
+            for antes, forma, palavras, curtas in formas:
+                if palavras.startswith(alvo) or curtas.startswith(alvo):
+                    achados.append((teste["arquivo"], antes, forma))
+                    break
+        return [(arquivo, antes, _resto(forma, alvo, self.runner)) for arquivo, antes, forma in achados]
+
+    def estado(self, cenario: str, dominio: str, repetido_em: list[str], conhecidos: list[str]) -> tuple[bool, bool]:
+        """(tem teste neste domínio, há teste com o nome que não diz de qual domínio é)."""
+        if not repetido_em:
+            return bool(self._sobras(cenario)), False
+        possiveis = {dominio, *repetido_em}
+        sem_dominio = False
+        for arquivo, antes, depois in self._sobras(cenario):
+            citados = (_citados(antes, conhecidos) | _citados(depois, conhecidos)) & possiveis
+            if not citados and not Path(arquivo).is_absolute():
+                citados = _citados(arquivo, conhecidos) & possiveis
+            if dominio in citados:
+                return True, False
+            sem_dominio = sem_dominio or not citados
+        return False, sem_dominio
+
+
+# As palavras que não podem ser o nome de uma função Rust.
+RESERVADAS_RUST = set(
+    "abstract as async await become box break const continue crate do dyn else enum extern false final fn for gen if impl in let loop "
+    "macro match mod move mut override priv pub ref return self static struct super trait true try type typeof unsafe unsized use "
+    "virtual where while yield".split()
+)
+
+
+def _limpo(texto: str) -> str:
+    """Para um texto que vai ao prompt: uma linha, sem aspas duplas e sem `@`, que anexaria um arquivo."""
+    return re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f-\x9f@]", " ", texto).replace('"', "'")).strip()
+
+
+def nome_de_teste(cenario: str, runner: str) -> str:
+    """O nome que liga um teste novo ao cenário (D5); vazio quando o runner pede uma função e não há palavra."""
+    if runner not in ("cargo", "pytest", "phpunit"):
+        return _limpo(cenario)
+    funcao = _so_palavras(cenario).replace(" ", "_")
+    if funcao == "":
+        return ""
+    if runner == "cargo":
+        return f"test_{funcao}" if funcao[0].isdigit() or funcao in RESERVADAS_RUST else funcao
+    return f"test_{funcao}"
+
+
+def lugar_de_teste(dominio: str, runner: str) -> str:
+    """O nome do módulo, arquivo, função ou grupo que cita o domínio (D5)."""
+    palavras = _so_palavras(dominio).split()
+    junto = "".join(p.capitalize() for p in palavras)
+    if runner == "cargo":
+        return "_".join(palavras)
+    if runner == "pytest":
+        return f"test_{'_'.join(palavras)}.py"
+    if runner == "phpunit":
+        return f"{junto}Test.php"
+    if runner == "go":
+        return f"Test{junto}"
+    if runner in ("pest", "vitest", "jest", "claude-plugin"):
+        return _limpo(dominio)
+    return "-".join(palavras)
+
+
+def _pedido(cenario: str, dominio: str, runner: str) -> tuple[str, str]:
+    """`nome_pedido` e `lugar`, como o pedido os escreve."""
+    nome, lugar = nome_de_teste(cenario, runner), lugar_de_teste(dominio, runner)
+    nomes = {"cargo": f"função `{nome}`", "pytest": f"função `{nome}`", "phpunit": f"método `{nome}`", "go": f'`t.Run("{nome}", …)`'}
+    lugares = {"cargo": f"módulo `{lugar}`", "pytest": f"arquivo `{lugar}`", "phpunit": f"arquivo `{lugar}`", "go": f"função `{lugar}`"}
+    if runner in ("pest", "vitest", "jest", "claude-plugin"):
+        lugares[runner] = f'grupo `describe("{lugar}", …)`'
+    return nomes.get(runner, f'título "{nome}"') if nome else "", lugares.get(runner, f"arquivo com `{lugar}` no nome")
+
+
+def specs_painel(raiz: Path, execucoes: list[dict[str, Any]], runner: str = "") -> dict[str, Any]:
+    """`runner`: o dos testes novos; a ligação usa o da execução."""
     base = raiz / "openspec"
     if not base.is_dir():
         return {"existe": False, "completa": False, "linhas": []}
     completa = next((e for e in reversed(execucoes) if e.get("tipo") in COMPLETAS and not e.get("sem_resultado")), None)
-    do_cargo = completa is not None and completa.get("runner") == "cargo"
-    reduzir = _so_palavras if do_cargo else normalizar
-    nomes_testes = [t["nome"] for t in completa["testes"] if t["nome"] not in SINTETICAS] if completa else []
-    titulos = [reduzir(n.split("::")[-1] if do_cargo else n) for n in nomes_testes]
+    ligacao = _Ligacao(completa) if completa is not None else None
 
-    def coberto(cenario: str) -> bool:
-        alvo = reduzir(cenario)
-        return alvo != "" and any(t.startswith(alvo) for t in titulos)
+    def ler(pasta_specs: Path, delta: bool) -> dict[str, tuple[Path, dict[str, str]]]:
+        return {s.parent.relative_to(pasta_specs).as_posix(): (s, cenarios_de(_texto(s), delta)) for s in sorted(pasta_specs.glob("**/spec.md"))}
 
-    linhas = []
-    for spec in sorted((base / "specs").glob("**/spec.md")):
-        nome = spec.parent.relative_to(base / "specs").as_posix()
-        linhas.append(_linha("spec", nome, [spec], cenarios_de(_texto(spec), False), raiz, completa is not None, coberto))
+    def linha(tipo: str, nome: str, specs: dict[str, tuple[Path, dict[str, str]]], donos: dict[str, set[str]], conhecidos: list[str]) -> dict[str, Any]:
+        faltam = []
+        total = 0
+        for dominio, (arquivo, cenarios) in specs.items():
+            for cenario, requisito in cenarios.items():
+                total += 1
+                repetido_em = sorted(donos[_chave(cenario)] - {dominio})
+                tem, sem_dominio = ligacao.estado(cenario, dominio, repetido_em, conhecidos) if ligacao else (False, False)
+                if tem:
+                    continue
+                nome_pedido, lugar = _pedido(cenario, dominio, runner)
+                faltam.append(
+                    {
+                        "cenario": cenario,
+                        "dominio": dominio,
+                        "requisito": requisito,
+                        "arquivo": arquivo.relative_to(raiz).as_posix(),
+                        "repetido_em": repetido_em,
+                        "sem_dominio": sem_dominio,
+                        "nome_pedido": nome_pedido,
+                        "lugar": lugar,
+                    }
+                )
+        return {
+            "tipo": tipo,
+            "nome": nome,
+            "arquivo": next((a.relative_to(raiz).as_posix() for a, _ in specs.values()), ""),
+            "total": total,
+            "com_teste": total - len(faltam) if ligacao else None,
+            "sem_teste": [f["cenario"] for f in faltam],
+            "faltam": faltam,
+        }
+
+    principais = ler(base / "specs", False)
+    donos = _donos(principais)
+    linhas = [linha("spec", nome, {nome: spec}, donos, list(principais)) for nome, spec in principais.items()]
     mudancas = base / "changes"
     for change in sorted(p for p in mudancas.glob("*") if p.is_dir() and p.name != "archive") if mudancas.is_dir() else []:
-        deltas = sorted((change / "specs").glob("**/spec.md"))
-        nomes = list(dict.fromkeys(n for d in deltas for n in cenarios_de(_texto(d), True)))
-        linhas.append(_linha("change", change.name, deltas, nomes, raiz, completa is not None, coberto))
+        deltas = ler(change / "specs", True)
+        # Só esta change entra na conta: o rascunho de uma não muda a linha de outra, nem a das specs.
+        linhas.append(linha("change", change.name, deltas, _donos(principais, deltas), list({**principais, **deltas})))
     return {"existe": True, "completa": completa is not None, "linhas": linhas}
 
 
-def _linha(tipo: str, nome: str, arquivos: list[Path], cenarios: list[str], raiz: Path, completa: bool, coberto: Any) -> dict[str, Any]:
-    sem = [c for c in cenarios if not coberto(c)] if completa else cenarios
-    return {
-        "tipo": tipo,
-        "nome": nome,
-        "arquivo": arquivos[0].relative_to(raiz).as_posix() if arquivos else "",
-        "total": len(cenarios),
-        "com_teste": len(cenarios) - len(sem) if completa else None,
-        "sem_teste": sem,
-    }
+def _chave(cenario: str) -> str:
+    return _so_palavras(cenario) or normalizar(cenario)
+
+
+def _donos(*grupos: dict[str, tuple[Path, dict[str, str]]]) -> dict[str, set[str]]:
+    """Os domínios de cada nome de cenário."""
+    donos: dict[str, set[str]] = {}
+    for grupo in grupos:
+        for dominio, (_, cenarios) in grupo.items():
+            for cenario in cenarios:
+                donos.setdefault(_chave(cenario), set()).add(dominio)
+    return donos
 
 
 def cmd_painel(raiz: Path) -> dict[str, Any]:
@@ -1351,12 +1544,13 @@ def cmd_painel(raiz: Path) -> dict[str, Any]:
         config_erro = None if str(erro) == "sem config" else str(erro)
     execucoes = ler_execucoes(raiz)
     trava = ler_trava(raiz)
+    detectado = detectar_runner(raiz) if config is None and config_erro is None else None
     return {
         "raiz": str(raiz),
         "config": config,
         "config_erro": config_erro,
         "hash": hash_,
-        "detectado": detectar_runner(raiz) if config is None and config_erro is None else None,
+        "detectado": detectado,
         "rodando": None if trava is None else {"argv": trava.get("argv", []), "desde": trava.get("desde")},
         "execucoes": len(execucoes),
         "ultima": _resumo(execucoes[-1] if execucoes else None),
@@ -1364,7 +1558,7 @@ def cmd_painel(raiz: Path) -> dict[str, Any]:
         "lentos": lentos(execucoes),
         "lentos_sem_tempo": lentos_sem_tempo(execucoes),
         "instaveis": instaveis(execucoes),
-        "specs": specs_painel(raiz, execucoes),
+        "specs": specs_painel(raiz, execucoes, str((config or {}).get("runner") or detectado or "")),
     }
 
 

@@ -87,8 +87,8 @@ function sidesOf($: Engine, ctx: PaneCtx, data: SpecData, manual: ManualState, t
   }
 
   if (chosen.tab === 'tests') {
-    // The cursor's row whole on the right: a failure, a file's tests, a file's coverage, a spec's scenarios.
-    const isOnRow = /^(test|file|cov|slow|flaky|spec):/.test(chosen.cursor)
+    // The cursor's row whole on the right: a failure, a file's tests, a file's coverage, a spec's scenarios, a scenario.
+    const isOnRow = /^(test|file|cov|slow|flaky|spec|cen):/.test(chosen.cursor)
 
     return {
       list: testsTab($, side({}, listWidth), tests, false),

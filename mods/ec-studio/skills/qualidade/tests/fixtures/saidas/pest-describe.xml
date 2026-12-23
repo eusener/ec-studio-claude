@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="/projeto/phpunit.xml" tests="3" assertions="3" errors="0" failures="0" skipped="0" time="0.002891">
+    <testsuite name="u" tests="3" assertions="3" errors="0" failures="0" skipped="0" time="0.002891">
+      <testsuite name="Tests\Unit\IssuesTest" file="tests/Unit/IssuesTest.php" tests="3" assertions="3" errors="0" failures="0" skipped="0" time="0.002891">
+        <testcase name="`proxy-http` → it lote com filtro" file="tests/Unit/IssuesTest.php::`proxy-http` → it lote com filtro" class="Tests\Unit\IssuesTest" classname="Tests.Unit.IssuesTest" assertions="1" time="0.002508"/>
+        <testcase name="`proxy-http` → Início @x" file="tests/Unit/IssuesTest.php::`proxy-http` → Início @x" class="Tests\Unit\IssuesTest" classname="Tests.Unit.IssuesTest" assertions="1" time="0.000214"/>
+        <testcase name="`proxy-http` → `dentro` → mais fundo" file="tests/Unit/IssuesTest.php::`proxy-http` → `dentro` → mais fundo" class="Tests\Unit\IssuesTest" classname="Tests.Unit.IssuesTest" assertions="1" time="0.000169"/>
+      </testsuite>
+    </testsuite>
+  </testsuite>
+</testsuites>

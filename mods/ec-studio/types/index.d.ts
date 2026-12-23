@@ -603,6 +603,24 @@ export type TestRun = {
   contagem?: { passou: number; falhou: number; pulado: number }
 }
 
+/** A scenario with no test, and the test that would link to it (change create-tests-from-specs, D3). */
+export type MissingScenario = {
+  cenario: string
+  /** The spec it is in: the path under `specs/`. */
+  dominio: string
+  requisito: string
+  /** Its spec.md; in a change, the delta's. */
+  arquivo: string
+  /** The other domains with a scenario of this name: a test must then name its domain. */
+  repetido_em: string[]
+  /** Some test has the scenario's name and names none of those domains. */
+  sem_dominio: boolean
+  /** The test's name in the project's runner (`função \`regra_nova\``); '' when it has no possible name. */
+  nome_pedido: string
+  /** Where the test goes, so that it names the domain (`módulo \`regras\``). */
+  lugar: string
+}
+
 /** What `qualidade.py painel --json` prints. */
 export type TestsPanel = {
   raiz: string
@@ -634,7 +652,15 @@ export type TestsPanel = {
   specs: {
     existe: boolean
     completa: boolean
-    linhas: { tipo: 'spec' | 'change'; nome: string; arquivo: string; total: number; com_teste: number | null; sem_teste: string[] }[]
+    linhas: {
+      tipo: 'spec' | 'change'
+      nome: string
+      arquivo: string
+      total: number
+      com_teste: number | null
+      sem_teste: string[]
+      faltam: MissingScenario[]
+    }[]
   }
 }
 

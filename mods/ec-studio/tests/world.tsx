@@ -51,6 +51,8 @@ export type World = {
   /** What prompt.fill and prompt.submit were asked. */
   filled: { text: string; mode?: string }[]
   submitted: string[]
+  /** The prompt takes no text now: prompt.fill answers isFilled false. */
+  isPromptBusy: boolean
   /** The children process.spawn started; each runs until `release()`. */
   spawned: string[][]
   release: () => void
@@ -111,6 +113,7 @@ export const world = (on: On): World => {
     reads: [],
     filled: [],
     submitted: [],
+    isPromptBusy: false,
     spawned: [],
     release: () => undefined,
     closes: 0,
@@ -150,6 +153,7 @@ export const world = (on: On): World => {
     return { value: { isAnswered: true, text: 'feat(export): exporta o relatório em csv\n\nCo-Authored-By: x' } } as never
   })
   on('prompt.fill', (_, e) => {
+    if (w.isPromptBusy) return { isFilled: false } as never
     w.filled.push(e as { text: string; mode?: string })
 
     return { isFilled: true } as never

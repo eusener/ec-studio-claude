@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="/projeto/phpunit.xml" tests="1" assertions="1" errors="0" failures="0" skipped="0" time="0.000242">
+    <testsuite name="u" tests="1" assertions="1" errors="0" failures="0" skipped="0" time="0.000242">
+      <testsuite name="ProxyHttpTest" file="/projeto/tests/Unit/ProxyHttpTest.php" tests="1" assertions="1" errors="0" failures="0" skipped="0" time="0.000242">
+        <testcase name="test_lote_com_filtro" file="/projeto/tests/Unit/ProxyHttpTest.php" line="2" class="ProxyHttpTest" classname="ProxyHttpTest" assertions="1" time="0.000242"/>
+      </testsuite>
+    </testsuite>
+  </testsuite>
+</testsuites>
