@@ -158,7 +158,7 @@ A régua SHALL mostrar `CODE` ou `INSERT` conforme o modo, e nada em NORMAL. A s
 - **THEN** a status line mostra `INSERT · ec-studio`
 
 ### Requirement: Teclas da aba Testes
-Em CODE, na aba Testes, SHALL valer `t` roda todos os testes, `a` roda os do arquivo do cursor, `x` roda só os que falharam na última execução, `c` roda todos com cobertura, `f` filtro, `e` Helix no arquivo do cursor, e `y` (ou `@`) envia ao agente a falha do cursor. `r` relê o histórico. `[` e `]` trocam a sub-aba, como nas abas Specs e Projeto. Em qualquer aba, a tecla `6` leva à aba Testes. Nenhuma dessas teclas pede dois toques, porque nenhuma apaga nada. A exceção é a primeira execução de um `qualidade/config.json` que o painel não gravou (spec `test-management`).
+Em CODE, na aba Testes, SHALL valer `t` roda todos os testes, `a` roda os do arquivo do cursor, `x` roda só os que falharam na última execução, `c` roda todos com cobertura, `f` filtro, `e` Helix no arquivo do cursor, e `y` (ou `@`) envia ao agente a falha do cursor. Na sub-aba Specs, `n` põe no prompt o pedido dos testes que faltam na linha do cursor. `r` relê o histórico. `[` e `]` trocam a sub-aba, como nas abas Specs e Projeto. Em qualquer aba, a tecla `6` leva à aba Testes. Nenhuma dessas teclas pede dois toques, porque nenhuma apaga nada. A exceção é a primeira execução de um `qualidade/config.json` que o painel não gravou (spec `test-management`).
 
 #### Scenario: t na aba Testes
 - **WHEN** a pessoa tecla `t` em CODE na aba Testes, sem nenhuma execução em andamento
@@ -170,4 +170,8 @@ Em CODE, na aba Testes, SHALL valer `t` roda todos os testes, `a` roda os do arq
 
 #### Scenario: Teclas na ajuda
 - **WHEN** a pessoa abre a ajuda (`0`) na aba Testes
-- **THEN** a ajuda lista `t`, `a`, `x`, `c`, `f`, `e` e `y` como teclas da aba, e `l`, `r`, `[`, `]` e `6` nas teclas comuns, com as palavras da tabela de teclas
+- **THEN** a ajuda lista `t`, `a`, `x`, `c`, `n`, `f`, `e` e `y` como teclas da aba, e `l`, `r`, `[`, `]` e `6` nas teclas comuns, com as palavras da tabela de teclas
+
+#### Scenario: n fora da sub-aba Specs
+- **WHEN** a pessoa tecla `n` na sub-aba Execução, Cobertura ou Lentos
+- **THEN** nada vai ao prompt, e a legenda dessas sub-abas não mostra `n`
