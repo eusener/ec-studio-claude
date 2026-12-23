@@ -1,6 +1,6 @@
 {
   "name": "ec-studio",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "IDE agêntica num painel só: arquivos, diffs, git e worktrees, OpenSpec com issues do GitHub e projeto, com Workbench em tela cheia, commit com IA e Helix.",
   "author": {
     "name": "Eusener Castilho"
