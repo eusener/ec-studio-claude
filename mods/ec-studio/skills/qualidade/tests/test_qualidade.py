@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 AQUI = Path(__file__).resolve().parent
@@ -125,6 +127,8 @@ class Deteccao(Raiz):
             ({"pyproject.toml": "[tool.pytest.ini_options]\n"}, "pytest"),
             ({"requirements-dev.txt": "pytest==8\n"}, "pytest"),
             ({"go.mod": "module x\n"}, "go"),
+            ({"Cargo.toml": "[package]\n"}, "cargo"),
+            ({"go.mod": "module x\n", "Cargo.toml": "[package]\n"}, "go"),
             ({"vendor/bin/pest": "", "vendor/bin/phpunit": ""}, "pest"),
         ]
         for arquivos, esperado in casos:
@@ -611,6 +615,361 @@ class Specs(Raiz):
         self.assertFalse(specs["completa"])
         self.assertIsNone(specs["linhas"][0]["com_teste"])
         self.assertEqual(specs["linhas"][0]["sem_teste"], ["Lote com filtro", "Ação de Ênfase"])
+
+
+# ── Cargo (change cargo-test-runner) ─────────────────────────────────────────
+
+CARGO_T = ["cargo", "test", "--workspace", "--no-fail-fast"]
+JSON_T = "--message-format=json-render-diagnostics"
+
+
+def do_cargo(nome: str, arquivo: str = "core-lib/src/calc.rs", alvo: list[str] | None = None, modulo: str = "calc", pacote: str = "core-lib",
+             estado: str = "falhou", id_: str | None = None) -> dict:
+    return {"arquivo": arquivo, "nome": nome, "id": id_ or nome, "estado": estado, "ms": None, "mensagem": "",
+            "cargo": {"pacote": pacote, "alvo": alvo or ["--lib"], "modulo": modulo}}
+
+
+class Cargo(Raiz):
+    def workspace(self, nome: str = "ws") -> None:
+        """Copia os fontes de um dos workspaces das fixtures para a raiz."""
+        shutil.copytree(AQUI / "fixtures" / "cargo" / nome, self.raiz, dirs_exist_ok=True)
+
+    def texto(self, nome: str) -> str:
+        """Uma saída real, com a raiz temporária no lugar de /projeto."""
+        return saida(nome).replace("/projeto", str(self.raiz))
+
+    def cargo(self, **campos) -> dict:
+        self.config(**{"runner": "cargo", **q.RUNNERS["cargo"], **campos})
+        return q.ler_config(self.raiz)[0]
+
+    def falso(self, texto: str, codigo: int = 0, **campos) -> None:
+        """Um cargo falso que imprime `texto` e sai com `codigo`."""
+        self.arquivo("saida-falsa.txt", texto)
+        self.arquivo("falso.py", f"import sys\nsys.stdout.write(open('saida-falsa.txt', encoding='utf-8').read())\nsys.exit({codigo})\n")
+        self.cargo(**{"comando": [sys.executable, "falso.py"], "comando_cobertura": [sys.executable, "falso.py"], **campos})
+
+    def ler(self, nome: str, codigo: int) -> dict[tuple[str, str], dict]:
+        testes = q.ler_cargo(self.texto(nome), self.raiz, codigo)
+        por_chave = {(t["arquivo"], t["nome"]): t for t in testes}
+        self.assertEqual(len(por_chave), len(testes))
+        return por_chave
+
+    # Detecção e argv
+
+    def test_projeto_rust(self) -> None:
+        """Projeto Rust: grava o config do cargo."""
+        self.workspace()
+        self.assertEqual(q.cmd_detectar(self.raiz, gravar=True)["runner"], "cargo")
+        config, _ = q.ler_config(self.raiz)
+        self.assertEqual(q.montar_argv(config, "todos", None, []), [*CARGO_T, JSON_T])
+        self.assertEqual(
+            q.montar_argv(config, "cobertura", None, []),
+            ["cargo", "llvm-cov", "test", "--workspace", "--ignore-run-fail", JSON_T, "--lcov", "--output-path=qualidade/tmp/cobertura.lcov"],
+        )
+
+    def test_cargo_junto_de_outro_runner(self) -> None:
+        """Cargo junto de outro runner: com pytest.ini, o runner é o pytest."""
+        self.arquivo("Cargo.toml")
+        self.arquivo("pytest.ini")
+        self.assertEqual(q.detectar_runner(self.raiz), "pytest")
+
+    def test_comando_com_argumentos_do_binario(self) -> None:
+        """Comando do cargo com argumentos do binário de teste: os do cargo entram antes do --."""
+        config = self.cargo(comando=["cargo", "test", "--", "--test-threads=1"])
+        self.assertEqual(q.montar_argv(config, "todos", None, []), ["cargo", "test", JSON_T, "--", "--test-threads=1"])
+        self.assertEqual(
+            q.montar_argv(config, "falhados", None, [do_cargo("calc::tests::a")]),
+            ["cargo", "test", "-p", "core-lib", "--lib", JSON_T, "--", "--test-threads=1", "--exact", "calc::tests::a"],
+        )
+
+    # Leitura
+
+    def test_workspace_com_arquivos_de_mesmo_nome(self) -> None:
+        """Workspace com arquivos de mesmo nome: cada tests/integra.rs no seu pacote."""
+        self.workspace()
+        testes = self.ler("cargo-workspace.txt", 101)
+        for pacote in ("app", "core-lib"):
+            teste = testes[(f"{pacote}/tests/integra.rs", "integra_ok")]
+            self.assertEqual(teste["cargo"], {"pacote": pacote, "alvo": ["--test", "integra"], "modulo": ""})
+        self.assertEqual(testes[("app/src/main.rs", "tests::raiz")]["cargo"]["alvo"], ["--bin", "app"])
+        self.assertEqual(len(testes), 13)
+        self.assertTrue(all(t["ms"] is None for t in testes.values()))
+
+    def test_falha_em_mais_de_um_alvo(self) -> None:
+        """Falha em mais de um alvo: a unitária e o doctest, cada um com a sua mensagem."""
+        self.workspace()
+        falhas = {c: t["mensagem"] for c, t in self.ler("cargo-workspace.txt", 101).items() if t["estado"] == "falhou"}
+        self.assertEqual(set(falhas), {("core-lib/src/calc.rs", "calc::tests::soma_errada"), ("core-lib/src/lib.rs", "triplo (line 11)")})
+        self.assertIn("conta errada", falhas[("core-lib/src/calc.rs", "calc::tests::soma_errada")])
+        self.assertIn("right: 5", falhas[("core-lib/src/lib.rs", "triplo (line 11)")])
+        self.assertNotIn("failures:", "".join(falhas.values()))
+
+    def test_teste_no_arquivo_do_modulo(self) -> None:
+        """Teste no arquivo do módulo: calc em src/calc.rs, fila::item em src/fila/item.rs, o resto em lib.rs."""
+        self.workspace()
+        testes = self.ler("cargo-workspace.txt", 101)
+        self.assertEqual(testes[("core-lib/src/calc.rs", "calc::tests::panico")]["estado"], "passou")
+        self.assertEqual(testes[("core-lib/src/calc.rs", "calc::tests::pulado")]["estado"], "pulado")
+        self.assertEqual(testes[("core-lib/src/fila/item.rs", "fila::item::tests::lote_com_filtro")]["cargo"]["modulo"], "fila::item")
+        self.assertEqual(testes[("core-lib/src/lib.rs", "tests::raiz")]["cargo"]["modulo"], "")
+        self.assertEqual(testes[("core-lib/src/calc.rs", "calc::soma (line 1)")]["cargo"], {"pacote": "core-lib", "alvo": ["--doc"], "modulo": "calc"})
+
+    def test_saida_que_imita_um_resultado(self) -> None:
+        """Saída de um teste que imita um resultado: a linha fica na mensagem, e não vira teste."""
+        self.workspace()
+        testes = self.ler("cargo-workspace.txt", 101)
+        self.assertFalse([n for _, n in testes if n == "outro"])
+        self.assertTrue(testes[("core-lib/src/calc.rs", "calc::tests::soma_errada")]["mensagem"].startswith("test outro ... ok"))
+
+    def test_processo_de_teste_abortado(self) -> None:
+        """Processo de teste abortado: a falha do alvo, com a saída dele, e os outros alvos."""
+        self.workspace("aborta")
+        testes = self.ler("cargo-abort.txt", 101)
+        abortou = testes[("src/lib.rs", q.ALVO_SEM_RESULTADO)]
+        self.assertEqual(abortou["estado"], "falhou")
+        self.assertIn("SIGABRT", abortou["mensagem"])
+        self.assertEqual(testes[("src/lib.rs", "passa_antes")]["estado"], "passou")
+        self.assertIn("meu harness", testes[("tests/proprio.rs", q.ALVO_SEM_RESULTADO)]["mensagem"])
+        self.assertFalse([a for a, _ in testes if a == "tests/proprio_ok.rs"])
+        doctests = {n: t["estado"] for (_, n), t in testes.items() if t["cargo"]["alvo"] == ["--doc"]}
+        self.assertEqual(doctests, {"a (line 1)": "passou", "a (line 4)": "passou", "a (line 7)": "passou", "a (line 10)": "passou", "a (line 13)": "pulado"})
+
+    def test_aborto_depois_de_uma_falha(self) -> None:
+        """Aborto depois de uma falha: aparecem o teste que falhou e a falha do alvo, também com cobertura."""
+        self.workspace("aborta")
+        for nome, codigo in (("cargo-abort.txt", 101), ("cargo-cobertura.txt", 0)):
+            with self.subTest(nome=nome):
+                falhas = {c for c, t in self.ler(nome, codigo).items() if t["estado"] == "falhou"}
+                self.assertEqual(falhas, {
+                    ("src/lib.rs", q.ALVO_SEM_RESULTADO),
+                    ("tests/falha_e_aborta.rs", "a_falha"),
+                    ("tests/falha_e_aborta.rs", q.ALVO_SEM_RESULTADO),
+                    ("tests/proprio.rs", q.ALVO_SEM_RESULTADO),
+                })
+
+    def test_erro_do_cargo_nao_reconhecido(self) -> None:
+        """Erro do cargo não reconhecido: um código de erro sem falha lida vira uma falha geral."""
+        self.assertEqual([(t["arquivo"], t["nome"]) for t in q.ler_cargo(self.texto("cargo-sem-testes.txt") + "algo quebrou\n", self.raiz, 101)],
+                         [("Cargo.toml", q.CARGO_COM_ERRO)])
+        fim = q.ler_cargo(self.texto("cargo-sem-testes.txt") + "error: 1 target failed:\n    `--lib`\n", self.raiz, 0)
+        self.assertEqual(fim[0]["estado"], "falhou")
+        self.assertIn("1 target failed", fim[0]["mensagem"])
+
+    def test_projeto_rust_sem_testes(self) -> None:
+        """Projeto Rust sem testes: um resultado vazio, e não uma execução sem resultado."""
+        self.falso(self.texto("cargo-sem-testes.txt"))
+        feito = q.cmd_rodar(self.raiz, "todos", None, None)
+        self.assertEqual((feito["testes"], feito["sem_resultado"]), ([], False))
+        self.assertFalse(q.cmd_painel(self.raiz)["lentos_sem_tempo"])
+
+    def test_erro_de_compilacao(self) -> None:
+        """Erro de compilação: sem resultado, e o erro aparece mesmo depois de 60 linhas Compiling."""
+        progresso = "".join(f"   Compiling dep{i} v1.0.0\n" for i in range(60))
+        self.falso(progresso + self.texto("cargo-nao-compila.txt"), 101)
+        feito = q.cmd_rodar(self.raiz, "todos", None, None)
+        self.assertEqual((feito["saida"], feito["sem_resultado"]), (101, True))
+        self.assertTrue(feito["saida_inicio"].startswith("error[E0308]: mismatched types"))
+        self.assertNotIn("Compiling", feito["saida_inicio"])
+        self.assertNotIn('"reason"', feito["saida_inicio"])
+
+    def test_cores_nao_atrapalham(self) -> None:
+        self.workspace()
+        link = "\x1b]8;;https://doc.rust-lang.org\x1b\\"
+        colorido = self.texto("cargo-workspace.txt").replace("     Running", f"\x1b[1m\x1b[92m     Running\x1b[0m{link}").replace("error:", "\x1b[91merror\x1b[0m:")
+        self.assertEqual(q.ler_cargo(colorido, self.raiz, 101), q.ler_cargo(self.texto("cargo-workspace.txt"), self.raiz, 101))
+
+    def test_sem_as_linhas_json(self) -> None:
+        self.workspace()
+        texto = "\n".join(l for l in self.texto("cargo-workspace.txt").splitlines() if not l.startswith("{"))
+        testes = q.ler_cargo(texto, self.raiz, 101)
+        self.assertEqual(len(testes), 13)
+        self.assertEqual({t["cargo"]["pacote"] for t in testes}, {""})
+        self.assertEqual([t["nome"] for t in testes if t["arquivo"] == "tests/integra.rs"], ["integra_ok", "integra_ok (outro alvo)"])
+
+    def test_raiz_relativa_ou_por_link(self) -> None:
+        self.workspace()
+        esperado = q.ler_cargo(self.texto("cargo-workspace.txt"), self.raiz.resolve(), 101)
+        with tempfile.TemporaryDirectory() as outra:
+            link = Path(outra) / "link"
+            link.symlink_to(self.raiz)
+            self.assertEqual(q.ler_cargo(self.texto("cargo-workspace.txt"), link, 101), esperado)
+        antes = os.getcwd()
+        os.chdir(self.raiz)
+        try:
+            self.assertEqual(q.ler_cargo(self.texto("cargo-workspace.txt"), Path("."), 101), esperado)
+        finally:
+            os.chdir(antes)
+        self.assertEqual(len(esperado), 13)
+
+    def test_alvo_fora_das_linhas_json_nao_some(self) -> None:
+        self.workspace()
+        texto = self.texto("cargo-workspace.txt").replace('"executable":"', '"executable":"/outro')
+        self.assertEqual(len(q.ler_cargo(texto, self.raiz, 101)), 13)
+
+    def test_tempo_esgotado_no_meio_de_um_alvo(self) -> None:
+        self.workspace()
+        texto = self.texto("cargo-workspace.txt").split("test calc::tests::soma_certa")[0]
+        testes = q.ler_cargo(texto, self.raiz, -15, esgotado=True)
+        self.assertEqual([t["nome"] for t in testes], ["tests::raiz", "integra_ok", "calc::tests::pulado"])
+
+    def test_outros_alvos_e_modulo_repetido(self) -> None:
+        self.arquivo("Cargo.toml", '[workspace.package]\nname = "errado"\n[package]\nauthors = ["x"]\nname = "uno"\n')
+        self.arquivo("tests/common/mod.rs")
+        texto = ""
+        for tipo, nome, src in (("bin", "b", "src/bin/b.rs"), ("example", "e", "examples/e.rs"), ("bench", "m", "benches/m.rs"), ("test", "x", "tests/x.rs"), ("test", "y", "tests/y.rs")):
+            alvo = {"kind": [tipo], "name": nome, "src_path": str(self.raiz / src)}
+            linha = {"reason": "compiler-artifact", "manifest_path": str(self.raiz / "Cargo.toml"), "target": alvo, "executable": str(self.raiz / "target" / nome)}
+            texto += json.dumps(linha, separators=(",", ":")) + "\n"
+        for nome in "bemxy":
+            texto += f"     Running unittests z (target/{nome})\n\nrunning 1 test\ntest common::t ... ok\n\ntest result: ok.\n\n"
+        testes = q.ler_cargo(texto, self.raiz)
+        self.assertEqual([t["cargo"]["alvo"] for t in testes], [["--bin", "b"], ["--example", "e"], ["--bench", "m"], ["--test", "x"], ["--test", "y"]])
+        self.assertEqual({t["cargo"]["pacote"] for t in testes}, {"uno"})
+        self.assertEqual([(t["arquivo"], t["nome"], t["id"]) for t in testes[3:]],
+                         [("tests/common/mod.rs", "common::t", "common::t"), ("tests/common/mod.rs", "common::t (y)", "common::t")])
+
+    # a e x
+
+    def argv(self, tipo: str, alvo: str | None, testes: list[dict], **campos) -> tuple[list[str], bool]:
+        """O que vem depois de `cargo test --no-fail-fast`, sem o --message-format, e se há aviso."""
+        config = self.cargo(**campos)
+        filtro = q.filtro_cargo(tipo, alvo, testes)
+        argv = q.montar_argv(config, tipo, alvo, testes)
+        return [a for a in argv[2:] if a not in (JSON_T, "--no-fail-fast")], filtro is None or filtro[2]
+
+    def test_arquivo_de_um_modulo_rust(self) -> None:
+        """Arquivo de um módulo Rust: o módulo, no pacote dele, com os doctests do arquivo."""
+        calc = "core-lib/src/calc.rs"
+        self.assertEqual(self.argv("arquivo", calc, [do_cargo("calc::tests::a")]), (["-p", "core-lib", "--", "calc::", calc], False))
+        raiz = do_cargo("tests::raiz", "core-lib/src/lib.rs", modulo="")
+        self.assertEqual(self.argv("arquivo", "core-lib/src/lib.rs", [raiz]), (["-p", "core-lib"], True))
+        comum = "app/tests/common/mod.rs"
+        testes = [do_cargo("common::t", comum, ["--test", n], "common", "app") for n in ("x", "y")]
+        self.assertEqual(self.argv("arquivo", comum, testes), (["-p", "app", "--test", "x", "--test", "y", "--", "common::"], False))
+        integra = do_cargo("integra_ok", "app/tests/integra.rs", ["--test", "integra"], "", "app")
+        self.assertEqual(self.argv("arquivo", "app/tests/integra.rs", [integra]), (["-p", "app", "--test", "integra"], False))
+        self.assertEqual(self.argv("arquivo", "a b/src/calc.rs", [do_cargo("calc::t", "a b/src/calc.rs")]), (["-p", "core-lib"], True))
+
+    def test_a_depois_de_uma_execucao_com_cobertura(self) -> None:
+        """a depois de uma execução com cobertura: os doctests entram, mesmo fora da última execução."""
+        self.cargo()
+        calc = "core-lib/src/calc.rs"
+        self.gravar(execucao("cobertura", [do_cargo("calc::tests::a", estado="passou")], "2026-01-01T00-00-00-000", runner="cargo"))
+        feito = q.cmd_rodar(self.raiz, "arquivo", calc, None, so_argv=True)
+        self.assertEqual(feito["argv"], ["cargo", "test", "--no-fail-fast", "-p", "core-lib", JSON_T, "--", "calc::", calc])
+        self.assertIsNone(feito["aviso"])
+
+    def test_so_os_que_falharam_no_cargo(self) -> None:
+        """Só os que falharam no cargo: --exact com cada nome, nos alvos e pacotes deles."""
+        falhas = [do_cargo("calc::tests::soma"), do_cargo("calc::tests::divide")]
+        self.assertEqual(self.argv("falhados", None, falhas), (["-p", "core-lib", "--lib", "--", "--exact", "calc::tests::soma", "calc::tests::divide"], False))
+
+    def test_doctest_que_falhou(self) -> None:
+        """Doctest que falhou: roda pelo arquivo, sem --exact, com o aviso."""
+        lib = "core-lib/src/lib.rs"
+        doc = do_cargo("triplo (line 11)", lib, ["--doc"], "", id_=f"{lib} - triplo (line 11)")
+        self.assertEqual(self.argv("falhados", None, [doc]), (["-p", "core-lib", "--doc", "--", lib], True))
+        self.assertEqual(self.argv("falhados", None, [do_cargo("tests::raiz", lib, modulo=""), doc]), (["-p", "core-lib", "--", "tests::raiz", lib], True))
+        abortou = do_cargo(q.ALVO_SEM_RESULTADO, lib, modulo="")
+        self.assertEqual(self.argv("falhados", None, [do_cargo("calc::a"), abortou]), (["-p", "core-lib"], True))
+
+    def test_a_e_x_sem_pacote_conhecido(self) -> None:
+        geral = {"arquivo": "Cargo.toml", "nome": q.CARGO_COM_ERRO, "id": q.CARGO_COM_ERRO, "cargo": {"pacote": "", "alvo": [], "modulo": ""}}
+        self.assertEqual(self.argv("falhados", None, [do_cargo("calc::a"), geral]), (["--workspace"], True))
+        self.assertEqual(self.argv("arquivo", "src/novo.rs", []), (["--workspace"], True))
+        self.assertEqual(q.cmd_rodar(self.raiz, "arquivo", "src/novo.rs", None, so_argv=True)["aviso"], q.CARGO_JUNTO)
+
+    def test_selecao_do_comando_sai_em_a_e_x(self) -> None:
+        comando = ["cargo", "test", "--workspace", "--exclude", "x", "--package=y", "-pw", "-p", "k", "--lib", "--test=t", "--features", "z", "--no-fail-fast"]
+        self.assertEqual(self.argv("falhados", None, [do_cargo("calc::a")], comando=comando)[0], ["--features", "z", "-p", "core-lib", "--lib", "--", "--exact", "calc::a"])
+
+    def test_teste_pedido_que_nao_existe_mais(self) -> None:
+        """Teste pedido que não existe mais: o aviso diz quantos não foram encontrados."""
+        self.workspace()
+        self.falso(self.texto("cargo-workspace.txt"), 101)
+        lib = "core-lib/src/lib.rs"
+        self.gravar(execucao("todos", [
+            do_cargo("calc::tests::nome_velho"),
+            do_cargo("calc::tests::soma_errada"),
+            do_cargo("triplo (line 99)", lib, ["--doc"], "", id_=f"{lib} - triplo (line 99)"),
+        ], "2026-01-01T00-00-00-000", runner="cargo"))
+        self.assertEqual(q.cmd_rodar(self.raiz, "falhados", None, None)["aviso"], "1 dos testes pedidos não foram encontrados: t roda todos")
+
+    def test_arquivo_sem_testes(self) -> None:
+        """Arquivo sem testes: o aviso diz o arquivo."""
+        self.falso(self.texto("cargo-sem-testes.txt"))
+        self.gravar(execucao("todos", [do_cargo("calc::a", "src/calc.rs")], "2026-01-01T00-00-00-000", runner="cargo"))
+        self.assertEqual(q.cmd_rodar(self.raiz, "arquivo", "src/calc.rs", None)["aviso"], "nenhum teste encontrado em src/calc.rs: t roda todos")
+
+    # Cobertura
+
+    def test_cobertura_de_um_projeto_rust(self) -> None:
+        """Cobertura de um projeto Rust: as porcentagens, as faixas e a falha, com o código 0."""
+        self.workspace()
+        self.arquivo("fonte.lcov", self.texto("cargo.lcov"))
+        self.falso(self.texto("cargo-workspace.txt"))
+        falso = (self.raiz / "falso.py").read_text().replace("import sys\n", "import shutil, sys\nshutil.copy('fonte.lcov', 'qualidade/tmp/cobertura.lcov')\n")
+        self.arquivo("falso.py", falso)
+        feito = q.cmd_rodar(self.raiz, "cobertura", None, None)
+        self.assertEqual(sum(1 for t in feito["testes"] if t["estado"] == "falhou"), 2)
+        calc = next(a for a in feito["cobertura"]["arquivos"] if a["arquivo"] == "core-lib/src/calc.rs")
+        linhas = [l for l in saida("cargo.lcov").split("SF:/projeto/core-lib/src/calc.rs")[1].split("end_of_record")[0].splitlines() if l.startswith(("LF", "LH"))]
+        total, cobertas = (int(next(l for l in linhas if l.startswith(c))[3:]) for c in ("LF:", "LH:"))
+        self.assertEqual(calc["pct"], q.arredondar(cobertas * 100 / total))
+        self.assertIn([8, 10], calc["sem_cobertura"])
+        self.assertIsNone(feito["cobertura"]["dica"])
+
+    def test_lcov_com_linha_repetida(self) -> None:
+        lida = q.ler_lcov("SF:/p/a.rs\nDA:1,0\nDA:1,3\nDA:2,0\nend_of_record\nSF:/p/b.rs\nDA:1,1\nDA:2,1\nend_of_record\n", Path("/p"))
+        self.assertEqual(lida, {"total": 75.0, "arquivos": [{"arquivo": "a.rs", "pct": 50.0, "sem_cobertura": [[2, 2]]}, {"arquivo": "b.rs", "pct": 100.0, "sem_cobertura": []}]})
+
+    def test_sem_cargo_llvm_cov(self) -> None:
+        """Sem cargo-llvm-cov: a dica diz o que instalar."""
+        self.falso(self.texto("cargo-sem-llvm-cov.txt"), 101)
+        self.assertEqual(q.cmd_rodar(self.raiz, "cobertura", None, None)["cobertura"]["dica"], "cobertura indisponível: instale cargo-llvm-cov")
+
+    def test_sem_llvm_tools(self) -> None:
+        """Sem llvm-tools: a dica diz o comando do rustup, e a instalação automática fica desligada."""
+        self.falso(self.texto("cargo-sem-llvm-tools.txt"), 1)
+        self.assertEqual(q.cmd_rodar(self.raiz, "cobertura", None, None)["cobertura"]["dica"], "cobertura indisponível: rode rustup component add llvm-tools")
+        self.arquivo("falso.py", "import os\nprint('setup:', os.environ.get('CARGO_LLVM_COV_SETUP'))\n")
+        for valor in (None, "yes"):
+            with self.subTest(valor=valor), mock.patch.dict(os.environ):
+                os.environ.pop("CARGO_LLVM_COV_SETUP", None)
+                if valor:
+                    os.environ["CARGO_LLVM_COV_SETUP"] = valor
+                self.assertEqual(q.cmd_rodar(self.raiz, "cobertura", None, None)["saida_inicio"], "setup: no")
+        self.config(comando=[sys.executable, "falso.py"])
+        with mock.patch.dict(os.environ, {"CARGO_LLVM_COV_SETUP": "yes"}):
+            self.assertEqual(q.cmd_rodar(self.raiz, "todos", None, None)["saida_inicio"], "setup: yes")
+
+    # Painel
+
+    def test_runner_sem_tempo_por_teste(self) -> None:
+        """Runner sem tempo por teste: o painel diz que faltam os tempos."""
+        self.gravar(execucao("todos", [do_cargo("a", estado="passou")], "2026-01-01T00-00-00-000", runner="cargo"))
+        painel = q.cmd_painel(self.raiz)
+        self.assertEqual((painel["lentos"], painel["lentos_sem_tempo"]), ([], True))
+        self.gravar(execucao("todos", [("a", "t", "passou")], "2026-01-02T00-00-00-000"))
+        self.assertFalse(q.cmd_painel(self.raiz)["lentos_sem_tempo"])
+
+    def test_cenario_pelo_nome_da_funcao_rust(self) -> None:
+        """Cenário pelo nome da função Rust: sem acentos nem pontuação, e só no cargo."""
+        self.arquivo("openspec/specs/aba/spec.md", "#### Scenario: Execução: só o que falhou\n#### Scenario: ???\n")
+        nome = "aba::tests::execucao_so_o_que_falhou"
+        self.gravar(execucao("todos", [do_cargo(nome, estado="passou")], "2026-01-01T00-00-00-000", runner="cargo"))
+        self.assertEqual(q.cmd_painel(self.raiz)["specs"]["linhas"][0]["sem_teste"], ["???"])
+        self.gravar(execucao("todos", [("a", "execucao_so_o_que_falhou", "passou")], "2026-01-02T00-00-00-000"))
+        self.assertEqual(q.cmd_painel(self.raiz)["specs"]["linhas"][0]["com_teste"], 0)
+
+    def test_execucao_sem_resultado_nao_apaga_a_contagem(self) -> None:
+        """Execução sem resultado não apaga a contagem: vale a última completa com resultado."""
+        self.arquivo("openspec/specs/github-issues/spec.md", SPEC)
+        self.gravar(
+            execucao("todos", [("t", "lote com filtro", "passou")], "2026-01-01T00-00-00-000"),
+            execucao("cobertura", [], "2026-01-02T00-00-00-000", sem_resultado=True),
+        )
+        self.assertEqual(q.cmd_painel(self.raiz)["specs"]["linhas"][0]["com_teste"], 1)
 
 
 # ── Histórico ────────────────────────────────────────────────────────────────

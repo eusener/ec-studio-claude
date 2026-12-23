@@ -25,6 +25,7 @@ type Engine = EngineInterface
 export const DETAIL_LINES = 8
 /** What the tab says when a sub-tab needs a run of every test. */
 export const NO_FULL_RUN = 'nenhuma execução completa ainda: t roda todos os testes'
+const NO_TIMES = 'o runner não informa o tempo de cada teste'
 export const NO_OPENSPEC = 'este projeto não usa OpenSpec'
 
 type Line = { text: string; color?: string }
@@ -614,6 +615,13 @@ export function testsTab($: Engine, ctx: PaneCtx, state: TestsState, hasDetail: 
       lines.push(<Box key="t-noslow">{empty(NO_FULL_RUN)}</Box>)
     } else {
       lines.push(section('Os mais lentos da última execução completa'))
+      if (panel.lentos_sem_tempo) {
+        lines.push(
+          <Text key="t-notimes" color={TONE.dim}>
+            {NO_TIMES}
+          </Text>,
+        )
+      }
       lines.push(...rows.filter(row => row.key.startsWith('slow:')).map(drawRow))
     }
     lines.push(section(`Instáveis (${panel.instaveis.length})`))

@@ -1,0 +1,93 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+   Compiling core-lib v0.1.0 (/projeto/core-lib)
+   Compiling app v0.1.0 (/projeto/app)
+{"reason":"compiler-artifact","package_id":"path+file:///projeto/core-lib#0.1.0","manifest_path":"/projeto/core-lib/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"core_lib","src_path":"/projeto/core-lib/src/lib.rs","edition":"2021","doc":true,"doctest":true,"test":true},"profile":{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":false},"features":[],"filenames":["/projeto/target/debug/build/core-lib/34133f1d937deb16/out/libcore_lib-34133f1d937deb16.rlib","/projeto/target/debug/build/core-lib/34133f1d937deb16/out/libcore_lib-34133f1d937deb16.rmeta"],"executable":null,"fresh":false}
+{"reason":"compiler-artifact","package_id":"path+file:///projeto/app#0.1.0","manifest_path":"/projeto/app/Cargo.toml","target":{"kind":["bin"],"crate_types":["bin"],"name":"app","src_path":"/projeto/app/src/main.rs","edition":"2021","doc":true,"doctest":false,"test":true},"profile":{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":false},"features":[],"filenames":["/projeto/target/debug/app"],"executable":"/projeto/target/debug/app","fresh":false}
+{"reason":"compiler-artifact","package_id":"path+file:///projeto/core-lib#0.1.0","manifest_path":"/projeto/core-lib/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"core_lib","src_path":"/projeto/core-lib/src/lib.rs","edition":"2021","doc":true,"doctest":true,"test":true},"profile":{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":true},"features":[],"filenames":["/projeto/target/debug/build/core-lib/a7f1b22ef4908f4c/out/core_lib-a7f1b22ef4908f4c"],"executable":"/projeto/target/debug/build/core-lib/a7f1b22ef4908f4c/out/core_lib-a7f1b22ef4908f4c","fresh":false}
+{"reason":"compiler-artifact","package_id":"path+file:///projeto/app#0.1.0","manifest_path":"/projeto/app/Cargo.toml","target":{"kind":["bin"],"crate_types":["bin"],"name":"app","src_path":"/projeto/app/src/main.rs","edition":"2021","doc":true,"doctest":false,"test":true},"profile":{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":true},"features":[],"filenames":["/projeto/target/debug/build/app/f07fbd9953f28a08/out/app-f07fbd9953f28a08"],"executable":"/projeto/target/debug/build/app/f07fbd9953f28a08/out/app-f07fbd9953f28a08","fresh":false}
+{"reason":"compiler-artifact","package_id":"path+file:///projeto/core-lib#0.1.0","manifest_path":"/projeto/core-lib/Cargo.toml","target":{"kind":["test"],"crate_types":["bin"],"name":"integra","src_path":"/projeto/core-lib/tests/integra.rs","edition":"2021","doc":false,"doctest":false,"test":true},"profile":{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":true},"features":[],"filenames":["/projeto/target/debug/build/core-lib/fd7ffd6779805a8a/out/integra-fd7ffd6779805a8a"],"executable":"/projeto/target/debug/build/core-lib/fd7ffd6779805a8a/out/integra-fd7ffd6779805a8a","fresh":false}
+{"reason":"compiler-artifact","package_id":"path+file:///projeto/app#0.1.0","manifest_path":"/projeto/app/Cargo.toml","target":{"kind":["test"],"crate_types":["bin"],"name":"integra","src_path":"/projeto/app/tests/integra.rs","edition":"2021","doc":false,"doctest":false,"test":true},"profile":{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":true},"features":[],"filenames":["/projeto/target/debug/build/app/4519e97c4af70e8d/out/integra-4519e97c4af70e8d"],"executable":"/projeto/target/debug/build/app/4519e97c4af70e8d/out/integra-4519e97c4af70e8d","fresh":false}
+{"reason":"build-finished","success":true}
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.35s
+     Running unittests src/main.rs (target/debug/build/app/f07fbd9953f28a08/out/app-f07fbd9953f28a08)
+
+running 1 test
+test tests::raiz ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/integra.rs (target/debug/build/app/4519e97c4af70e8d/out/integra-4519e97c4af70e8d)
+
+running 1 test
+test integra_ok ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/core-lib/a7f1b22ef4908f4c/out/core_lib-a7f1b22ef4908f4c)
+
+running 7 tests
+test calc::tests::pulado ... ignored, lento
+test calc::tests::soma_certa ... ok
+test calc::tests::panico - should panic ... ok
+test tests::raiz ... ok
+test calc::tests::soma_errada ... FAILED
+test calc::tests::soma_errada_nao ... ok
+test fila::item::tests::lote_com_filtro ... ok
+
+failures:
+
+---- calc::tests::soma_errada stdout ----
+test outro ... ok
+
+thread 'calc::tests::soma_errada' (1221060) panicked at core-lib/src/calc.rs:24:9:
+assertion `left == right` failed: conta errada
+  left: 3
+ right: 4
+
+
+failures:
+    calc::tests::soma_errada
+
+test result: FAILED. 5 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p core-lib --lib`
+     Running tests/integra.rs (target/debug/build/core-lib/fd7ffd6779805a8a/out/integra-fd7ffd6779805a8a)
+
+running 1 test
+test integra_ok ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests core_lib
+
+running 3 tests
+test core-lib/src/lib.rs - triplo (line 11) ... FAILED
+test core-lib/src/lib.rs - dobro (line 4) ... ok
+test core-lib/src/calc.rs - calc::soma (line 1) ... ok
+
+failures:
+
+---- core-lib/src/lib.rs - triplo (line 11) stdout ----
+Test executable failed (exit status: 101).
+
+stderr:
+
+thread 'main' (1221116) panicked at core-lib/src/lib.rs:5:1:
+assertion `left == right` failed
+  left: 6
+ right: 5
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+
+failures:
+    core-lib/src/lib.rs - triplo (line 11)
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+error: doctest failed, to rerun pass `-p core-lib --doc`
+error: 2 targets failed:
+    `-p core-lib --lib`
+    `-p core-lib --doc`

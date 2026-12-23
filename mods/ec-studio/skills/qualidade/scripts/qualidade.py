@@ -46,14 +46,14 @@ JANELA_INSTAVEIS = 10
 LIMITE_S = float(os.environ.get("QUALIDADE_LIMITE_S", "585"))
 ESPERA_TERM_S = float(os.environ.get("QUALIDADE_ESPERA_TERM_S", "5"))
 
-FORMATOS = {"junit", "jest-json", "go-json", "bun-texto"}
-FORMATOS_COBERTURA = {"clover", "json-summary", "pytest-cov", "go-cover"}
+FORMATOS = {"junit", "jest-json", "go-json", "bun-texto", "cargo-texto"}
+FORMATOS_COBERTURA = {"clover", "json-summary", "pytest-cov", "go-cover", "lcov"}
 TIPOS = ("todos", "arquivo", "falhados", "cobertura")
 COMPLETAS = {"todos", "cobertura"}
 
 # Onde {res} e {cov} gravam, por formato, dentro de qualidade/tmp/.
 RESULTADO_DE = {"junit": "resultado.xml", "jest-json": "resultado.json"}
-COBERTURA_DE = {"clover": "cobertura.xml", "pytest-cov": "cobertura.json", "go-cover": "cobertura.out", "json-summary": "cov"}
+COBERTURA_DE = {"clover": "cobertura.xml", "pytest-cov": "cobertura.json", "go-cover": "cobertura.out", "lcov": "cobertura.lcov", "json-summary": "cov"}
 
 # Os runners que a detecção conhece (design D2).
 RUNNERS: dict[str, dict[str, Any]] = {
@@ -113,6 +113,15 @@ RUNNERS: dict[str, dict[str, Any]] = {
         "args_cobertura": ["-coverprofile={cov}"],
         "formato_cobertura": "go-cover",
     },
+    "cargo": {
+        "formato": "cargo-texto",
+        "comando": ["cargo", "test", "--workspace", "--no-fail-fast"],
+        "args_resultado": ["--message-format=json-render-diagnostics"],
+        # `cargo llvm-cov test`, e não `cargo llvm-cov`: só o primeiro aceita --message-format.
+        "comando_cobertura": ["cargo", "llvm-cov", "test", "--workspace", "--ignore-run-fail"],
+        "args_cobertura": ["--lcov", "--output-path={cov}"],
+        "formato_cobertura": "lcov",
+    },
 }
 
 # O texto de cada runner quando falta a ferramenta de cobertura (design D3).
@@ -120,11 +129,18 @@ DICAS_COBERTURA: list[tuple[set[str], re.Pattern[str], str]] = [
     ({"pest", "phpunit"}, re.compile(r"No code coverage driver"), "cobertura indisponível: instale xdebug ou pcov"),
     ({"vitest"}, re.compile(r"@vitest/coverage-(v8|istanbul)"), "cobertura indisponível: instale @vitest/coverage-v8"),
     ({"pytest"}, re.compile(r"unrecognized arguments: --cov"), "cobertura indisponível: instale pytest-cov"),
+    ({"cargo"}, re.compile(r"no such command: `llvm-cov`"), "cobertura indisponível: instale cargo-llvm-cov"),
+    ({"cargo"}, re.compile(r"failed to find llvm-tools"), "cobertura indisponível: rode rustup component add llvm-tools"),
 ]
 SEM_COBERTURA = "o comando não gravou a cobertura"
 PLUGIN_SEM_COBERTURA = "cobertura indisponível: o claude plugin test não mede cobertura"
 CONFIG_SEM_COBERTURA = "o config não tem comando_cobertura"
 SO_TUDO = "o claude plugin test roda a suíte inteira"
+CARGO_JUNTO = "o cargo não separa esses testes: rodaram outros junto"
+# As falhas que não são de um teste (change cargo-test-runner, D3).
+ALVO_SEM_RESULTADO = "(o alvo terminou sem resultado)"
+CARGO_COM_ERRO = "(o cargo saiu com erro)"
+SINTETICAS = {ALVO_SEM_RESULTADO, CARGO_COM_ERRO}
 
 
 # ── Caminhos e utilidades ────────────────────────────────────────────────────
@@ -245,6 +261,8 @@ def detectar_runner(raiz: Path) -> str | None:
         return "pytest"
     if (raiz / "go.mod").exists():
         return "go"
+    if (raiz / "Cargo.toml").exists():
+        return "cargo"
     return None
 
 
@@ -341,8 +359,79 @@ def filtro_falhados(runner: str, testes: list[dict[str, Any]]) -> list[str]:
     return []
 
 
+# Os argumentos do cargo que escolhem pacote ou alvo; os do primeiro grupo levam um valor.
+_CARGO_COM_VALOR = {"--exclude", "-p", "--package", "--bin", "--test", "--example", "--bench"}
+_CARGO_SEM_VALOR = {"--workspace", "--all", "--lib", "--bins", "--tests", "--examples", "--benches", "--all-targets", "--doc"}
+
+
+def _sem_selecao(args: list[str]) -> list[str]:
+    """Os argumentos do cargo sem os que escolhem pacote ou alvo, nas formas `--x v` e `--x=v`."""
+    ficam: list[str] = []
+    pular = False
+    for a in args:
+        if pular:
+            pular = False
+        elif a in _CARGO_COM_VALOR:
+            pular = True
+        elif a not in _CARGO_SEM_VALOR and a.split("=")[0] not in _CARGO_COM_VALOR and not re.match(r"-p.", a):
+            ficam.append(a)
+    return ficam
+
+
+def filtro_cargo(tipo: str, alvo: str | None, testes: list[dict[str, Any]]) -> tuple[list[str], list[str], bool] | None:
+    """O que `a` e `x` põem no comando: (seletores, filtros, se rodam outros testes junto).
+
+    None: não se sabe o pacote, e o comando roda sem mudança. `testes` são os do
+    arquivo no histórico (`a`) ou os que falharam (`x`). Na dúvida roda a mais,
+    nunca a menos (change cargo-test-runner, D5).
+    """
+    origens = [t.get("cargo") or {} for t in testes]
+    if not origens or any(not o.get("pacote") for o in origens):
+        return None
+    pacotes = [a for p in dict.fromkeys(o["pacote"] for o in origens) for a in ("-p", p)]
+    alvos = [a for s in dict.fromkeys(tuple(o["alvo"]) for o in origens) for a in s]
+    if tipo == "arquivo":
+        modulos = list(dict.fromkeys(o.get("modulo", "") for o in origens))
+        filtros = [] if "" in modulos else [f"{m}::" for m in modulos]
+        if not any(o["alvo"] in (["--lib"], ["--doc"]) for o in origens):
+            return pacotes + alvos, filtros, False
+        # Num arquivo de lib entram sempre os doctests, que o --lib deixaria de fora.
+        if not filtros or not alvo or re.search(r"\s", alvo):
+            return pacotes, [], True
+        return pacotes, [*filtros, alvo], False
+    doctests = [t for t, o in zip(testes, origens) if o["alvo"] == ["--doc"]]
+    nomes = list(dict.fromkeys(t["id"] for t, o in zip(testes, origens) if o["alvo"] != ["--doc"]))
+    # O rustdoc corta o filtro nos espaços: um doctest só se acha pelo arquivo.
+    arquivos = list(dict.fromkeys(t["arquivo"] for t in doctests))
+    if any(t["nome"] in SINTETICAS for t in testes) or any(re.search(r"\s", a) for a in arquivos):
+        return pacotes, [], True
+    if not doctests:
+        return pacotes + alvos, ["--exact", *nomes], False
+    if not nomes:
+        return [*pacotes, "--doc"], arquivos, True
+    return pacotes, [*nomes, *arquivos], True
+
+
+def _argv_cargo(config: dict[str, Any], tipo: str, alvo: str | None, testes: list[dict[str, Any]]) -> list[str]:
+    """O que vem depois do primeiro `--` é do binário de teste: os argumentos do cargo entram antes dele."""
+    comando = list(config["comando_cobertura"] if tipo == "cobertura" else config["comando"])
+    corte = comando.index("--") if "--" in comando else len(comando)
+    do_cargo, do_binario = comando[:corte], comando[corte + 1 :]
+    filtro = filtro_cargo(tipo, alvo, testes) if tipo in ("arquivo", "falhados") else None
+    if filtro is not None:
+        do_cargo = _sem_selecao(do_cargo) + filtro[0]
+        do_binario += [f for f in filtro[1] if f != "--exact" or f not in do_binario]
+    do_cargo += list(config.get("args_resultado") or [])
+    if tipo == "cobertura":
+        do_cargo += list(config.get("args_cobertura") or [])
+    return _trocar(do_cargo + (["--", *do_binario] if do_binario else []), config)
+
+
 def montar_argv(config: dict[str, Any], tipo: str, alvo: str | None, falhas: list[dict[str, Any]]) -> list[str]:
+    """O argv da execução; no cargo, com `arquivo`, `falhas` são os testes do arquivo no histórico."""
     runner = config.get("runner", "")
+    if runner == "cargo":
+        return _argv_cargo(config, tipo, alvo, falhas)
     if tipo == "cobertura":
         argv = list(config["comando_cobertura"]) + list(config.get("args_resultado") or []) + list(config.get("args_cobertura") or [])
     else:
@@ -505,6 +594,200 @@ def ler_go(texto: str, raiz: Path) -> list[dict[str, Any]]:
     return testes
 
 
+_ANSI = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;]*[A-Za-z]")
+_CARGO_ALVO = re.compile(r"^\s*Running (?:unittests )?(\S.*?) \((.+)\)$")
+_CARGO_DOC = re.compile(r"^\s*Doc-tests (\S+)$")
+_CARGO_TESTE = re.compile(r"^test (.+) \.\.\. (ok|FAILED|ignored)(?:, .*)?$")
+_CARGO_SECAO = re.compile(r"^---- (.+) (?:stdout|stderr) ----$")
+_CARGO_SUFIXO = re.compile(r" - (?:should panic|compile fail|compile)$")
+_CARGO_DOCTEST = re.compile(r"^(.+?) - ((?:.* )?\(line \d+\))$")
+_CARGO_FALHOU = re.compile(r"^error: (?:test|doctest) failed\b")
+_CARGO_FIM = re.compile(r"^error: \d+ targets? failed\b")
+_CARGO_PROGRESSO = re.compile(r"^\s*(?:Compiling|Checking|Downloading|Downloaded|Updating|Locking|Blocking|Fresh) ")
+_LIB = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
+
+
+def saida_cargo(saida: str) -> str:
+    """A saída sem as linhas JSON e as de progresso, que esconderiam o erro (D7)."""
+    return "\n".join(l for l in saida.splitlines() if not l.startswith('{"reason":') and not _CARGO_PROGRESSO.match(l))
+
+
+def _fim(texto: str) -> str:
+    """O fim de um texto longo: num aborto, a causa é a última coisa escrita."""
+    texto = texto.strip()
+    return texto if len(texto) <= MAX_MENSAGEM else "…" + texto[1 - MAX_MENSAGEM :]
+
+
+def _nome_pacote(manifesto: Path) -> str:
+    """O `name` de [package], sem tomllib (o script aceita Python 3.9); senão, o nome da pasta."""
+    secao = ""
+    for linha in _texto(manifesto).splitlines():
+        cabecalho = re.match(r"^\s*\[+([^\]]+)\]", linha)
+        if cabecalho:
+            secao = cabecalho.group(1).strip()
+        achado = re.match(r"^\s*name\s*=\s*[\"']([^\"']+)[\"']", linha)
+        if achado and secao == "package":
+            return achado.group(1)
+    return manifesto.parent.name
+
+
+def _artefatos_cargo(linhas: list[str], raiz: Path) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Os alvos das linhas JSON: por executável, e os de lib pelo nome do crate."""
+    por_executavel: dict[str, dict[str, Any]] = {}
+    libs: dict[str, dict[str, Any]] = {}
+    for linha in linhas:
+        if not linha.startswith('{"reason":"compiler-artifact"'):
+            continue
+        try:
+            dados = json.loads(linha)
+        except json.JSONDecodeError:
+            continue
+        alvo = dados.get("target") or {}
+        tipos, nome = set(alvo.get("kind") or []), alvo.get("name", "")
+        e_lib = bool(tipos & _LIB)
+        tipo = next((t for t in ("test", "example", "bench") if t in tipos), "bin")
+        achado = {
+            "manifesto": dados.get("manifest_path", ""),
+            "nome": nome,
+            "seletor": ["--lib"] if e_lib else [f"--{tipo}", nome],
+            "src": relativo(alvo.get("src_path", ""), raiz),
+        }
+        if e_lib:
+            libs.setdefault(nome.replace("-", "_"), achado)
+        if dados.get("executable"):
+            por_executavel[os.path.realpath(dados["executable"])] = achado
+    return por_executavel, libs
+
+
+def _arquivo_cargo(src: str, nome: str, raiz: Path) -> str:
+    """`calc::tests::soma` num alvo `src/lib.rs` → `src/calc.rs`, se existir; senão, o do alvo (D4)."""
+    base, partes = Path(src).parent, nome.split("::")[:-1]
+    for corte in range(len(partes), 0, -1):
+        modulo = base.joinpath(*partes[:corte])
+        for candidato in (modulo.parent / f"{modulo.name}.rs", modulo / "mod.rs"):
+            if (raiz / candidato).is_file():
+                return candidato.as_posix()
+    return src
+
+
+def _modulo_cargo(arquivo: str, src: str) -> str:
+    """O módulo de um arquivo do alvo (`src/calc/mod.rs` → `calc`); vazio na raiz do crate."""
+    if arquivo == src:
+        return ""
+    try:
+        partes = list(Path(arquivo).relative_to(Path(src).parent).with_suffix("").parts)
+    except ValueError:
+        return ""
+    return "::".join(partes[:-1] if partes[-1:] == ["mod"] else partes)
+
+
+def _blocos_cargo(linhas: list[str], raiz: Path) -> list[dict[str, Any]]:
+    """Um bloco por binário de teste (ou por crate, nos doctests), com os testes e as falhas dele."""
+    blocos: list[dict[str, Any]] = []
+    bloco: dict[str, Any] | None = None
+    secao: str | None = None
+    nas_falhas = False
+    for linha in linhas:
+        if linha.startswith('{"reason":'):
+            continue
+        if secao is None:
+            if _CARGO_FIM.match(linha):
+                bloco = None
+                continue
+            alvo, doc = _CARGO_ALVO.match(linha), _CARGO_DOC.match(linha)
+            executavel = os.path.realpath(raiz / alvo.group(2)) if alvo else ""
+            if doc or alvo:
+                bloco = {"executavel": executavel, "src": alvo.group(1) if alvo else "", "crate": doc.group(1) if doc else None,
+                         "testes": {}, "mensagens": {}, "linhas": [], "aberto": False, "erro": False}
+                blocos.append(bloco)
+                nas_falhas = False
+                continue
+        if bloco is None:
+            continue
+        bloco["linhas"].append(linha)
+        cabecalho = _CARGO_SECAO.match(linha) if nas_falhas else None
+        if cabecalho and _CARGO_SUFIXO.sub("", cabecalho.group(1)) in bloco["testes"]:
+            secao = _CARGO_SUFIXO.sub("", cabecalho.group(1))
+            bloco["mensagens"].setdefault(secao, [])
+        elif linha == "failures:":
+            # A primeira abre as mensagens; a segunda, a lista final de nomes.
+            nas_falhas, secao = True, None
+        elif secao is not None:
+            bloco["mensagens"][secao].append(linha)
+        elif linha.startswith("test result:"):
+            bloco["aberto"] = nas_falhas = False
+        elif _CARGO_FALHOU.match(linha):
+            bloco["erro"] = True
+        elif not nas_falhas:
+            if re.match(r"^running \d+ tests?$", linha):
+                bloco["aberto"] = True
+            achado = _CARGO_TESTE.match(linha)
+            if achado:
+                bloco["testes"][_CARGO_SUFIXO.sub("", achado.group(1))] = achado.group(2)
+    return blocos
+
+
+def ler_cargo(texto: str, raiz: Path, codigo: int = 0, esgotado: bool = False) -> list[dict[str, Any]] | None:
+    """O texto do `cargo test`, com os alvos das linhas JSON (change cargo-test-runner, D3). None: nenhum alvo rodou."""
+    texto = _ANSI.sub("", texto)
+    linhas = texto.splitlines()
+    por_executavel, libs = _artefatos_cargo(linhas, raiz)
+    blocos = _blocos_cargo(linhas, raiz)
+    if not blocos:
+        return None
+    estados = {"ok": "passou", "FAILED": "falhou", "ignored": "pulado"}
+    pacotes: dict[str, str] = {}
+    vistos: set[tuple[str, str]] = set()
+    testes: list[dict[str, Any]] = []
+
+    def juntar(arquivo: str, nome: str, id_: str, estado: str, mensagem: str, alvo: dict[str, Any], seletor: list[str]) -> None:
+        manifesto = alvo.get("manifesto", "")
+        if manifesto and manifesto not in pacotes:
+            pacotes[manifesto] = _nome_pacote(Path(manifesto))
+        # O painel conhece um teste pelo arquivo e pelo nome: um módulo em dois alvos repetiria o par.
+        unico, n = nome, 1
+        while (arquivo, unico) in vistos:
+            unico = f"{nome} ({alvo.get('nome') or 'outro alvo'}{'' if n == 1 else f' {n}'})"
+            n += 1
+        vistos.add((arquivo, unico))
+        teste = _teste(arquivo, unico, estado, None, mensagem, id_)
+        teste["cargo"] = {"pacote": pacotes.get(manifesto, ""), "alvo": seletor, "modulo": _modulo_cargo(arquivo, alvo.get("src", arquivo))}
+        testes.append(teste)
+
+    for bloco in blocos:
+        doc = bloco["crate"] is not None
+        alvo = (libs.get(bloco["crate"]) if doc else por_executavel.get(bloco["executavel"])) or {}
+        src = alvo.get("src") or bloco["src"] or "Cargo.toml"
+        seletor = ["--doc"] if doc else alvo.get("seletor", [])
+        for nome, estado in bloco["testes"].items():
+            mensagem = "\n".join(bloco["mensagens"].get(nome, [])) if estado == "FAILED" else ""
+            partes = _CARGO_DOCTEST.match(nome) if doc else None
+            arquivo = partes.group(1) if partes else _arquivo_cargo(src, nome, raiz)
+            juntar(arquivo, partes.group(2) if partes else nome, nome, estados[estado], mensagem, alvo, seletor)
+        if bloco["erro"] and (bloco["aberto"] or "FAILED" not in bloco["testes"].values()):
+            juntar(src, ALVO_SEM_RESULTADO, ALVO_SEM_RESULTADO, "falhou", _fim("\n".join(bloco["linhas"])), alvo, seletor)
+    com_erro = codigo != 0 or any(_CARGO_FIM.match(l) for l in linhas)
+    if com_erro and not esgotado and not any(t["estado"] == "falhou" for t in testes):
+        juntar("Cargo.toml", CARGO_COM_ERRO, CARGO_COM_ERRO, "falhou", _fim(saida_cargo(texto)), {}, [])
+    return testes
+
+
+def aviso_cargo(tipo: str, alvo: str | None, pedidos: list[dict[str, Any]], testes: list[dict[str, Any]] | None) -> str | None:
+    """Depois de `a` ou `x`: um teste pedido que não apareceu no resultado não some em silêncio (D5)."""
+    if testes is None or any(t["nome"] in SINTETICAS for t in testes):
+        return None
+
+    def chave(t: dict[str, Any]) -> tuple[str, str]:
+        # A linha faz parte do nome de um doctest, e muda quando o arquivo muda.
+        return (t.get("cargo") or {}).get("pacote", ""), re.sub(r"\s*\(line \d+\)$", "", t["id"])
+
+    if tipo == "arquivo":
+        return None if any(t["arquivo"] == alvo for t in testes) else f"nenhum teste encontrado em {alvo}: t roda todos"
+    rodaram = {chave(t) for t in testes}
+    faltam = [t for t in pedidos if t["nome"] not in SINTETICAS and chave(t) not in rodaram]
+    return f"{len(faltam)} dos testes pedidos não foram encontrados: t roda todos" if faltam else None
+
+
 _CABECALHO_BUN = re.compile(r"^(\S[^()]*):$")
 _LINHA_BUN = re.compile(r"^\((pass|fail|skip|todo)\) (.*?)(?: \[([\d.]+)(ms|s)\])?$")
 
@@ -637,6 +920,28 @@ def ler_go_cover(texto: str, raiz: Path) -> dict[str, Any]:
     return {"total": arredondar(_pct(soma_cobertas, soma_total)), "arquivos": arquivos}
 
 
+def ler_lcov(texto: str, raiz: Path) -> dict[str, Any]:
+    por_arquivo: dict[str, dict[int, int]] = {}
+    atual: dict[int, int] = {}
+    for linha in texto.splitlines():
+        if linha.startswith("SF:"):
+            atual = por_arquivo.setdefault(relativo(linha[3:].strip(), raiz), {})
+        achado = re.match(r"^DA:(\d+),(\d+)", linha)
+        if achado:
+            n, conta = int(achado.group(1)), int(achado.group(2))
+            atual[n] = max(atual.get(n, 0), conta)
+    arquivos = [
+        {
+            "arquivo": arquivo,
+            "pct": arredondar(_pct(sum(1 for c in contas.values() if c > 0), len(contas))),
+            "sem_cobertura": _faixas([n for n, c in contas.items() if c == 0]),
+        }
+        for arquivo, contas in por_arquivo.items()
+    ]
+    todas = [c for contas in por_arquivo.values() for c in contas.values()]
+    return {"total": arredondar(_pct(sum(1 for c in todas if c > 0), len(todas))), "arquivos": arquivos}
+
+
 def ler_cobertura(config: dict[str, Any], raiz: Path) -> dict[str, Any] | None:
     formato = config.get("formato_cobertura")
     caminho = raiz / caminho_cov(config)
@@ -645,7 +950,7 @@ def ler_cobertura(config: dict[str, Any], raiz: Path) -> dict[str, Any] | None:
     if not caminho.is_file():
         return None
     texto = caminho.read_text(encoding="utf-8", errors="replace")
-    leitor = {"clover": ler_clover, "json-summary": ler_json_summary, "pytest-cov": ler_pytest_cov, "go-cover": ler_go_cover}[formato]
+    leitor = {"clover": ler_clover, "json-summary": ler_json_summary, "pytest-cov": ler_pytest_cov, "go-cover": ler_go_cover, "lcov": ler_lcov}[formato]
     lida = leitor(texto, raiz)
     lida["arquivos"].sort(key=lambda a: (a["pct"], a["arquivo"]))
     lida["dica"] = None
@@ -712,11 +1017,17 @@ def soltar_trava(raiz: Path) -> None:
         pass
 
 
-def rodar_processo(argv: list[str], raiz: Path) -> tuple[int, str, bool]:
+def rodar_processo(argv: list[str], raiz: Path, ambiente: dict[str, str] | None = None) -> tuple[int, str, bool]:
     """Roda num grupo novo; passou de LIMITE_S, SIGTERM no grupo e SIGKILL depois."""
     try:
         processo = subprocess.Popen(
-            argv, cwd=raiz, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True
+            argv,
+            cwd=raiz,
+            env={**os.environ, **(ambiente or {})},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
         )
     except FileNotFoundError:
         return 127, f"comando não encontrado: {argv[0]}", False
@@ -741,13 +1052,15 @@ def rodar_processo(argv: list[str], raiz: Path) -> tuple[int, str, bool]:
         return codigo, (saida or b"").decode("utf-8", errors="replace"), True
 
 
-def ler_resultado(config: dict[str, Any], raiz: Path, saida: str) -> list[dict[str, Any]] | None:
+def ler_resultado(config: dict[str, Any], raiz: Path, saida: str, codigo: int = 0, esgotado: bool = False) -> list[dict[str, Any]] | None:
     formato = config["formato"]
     runner = config.get("runner", "")
     try:
         if formato == "bun-texto":
             testes = ler_bun(saida)
             return testes if testes else None
+        if formato == "cargo-texto":
+            return ler_cargo(saida, raiz, codigo, esgotado)
         if formato == "go-json":
             testes = ler_go(saida, raiz)
             return testes if testes else None
@@ -845,6 +1158,11 @@ def cmd_rodar(raiz: Path, tipo: str, alvo: str | None, hash_: str | None, so_arg
         return {"erro": "a roda o arquivo de teste do cursor, nas sub-abas Execução e Lentos", "motivo": "sem-alvo"}
     if runner == "claude-plugin" and tipo in ("arquivo", "falhados"):
         aviso = SO_TUDO
+    if runner == "cargo" and tipo in ("arquivo", "falhados"):
+        if tipo == "arquivo":
+            falhas = [t for e in ler_execucoes(raiz) for t in e["testes"] if t.get("arquivo") == alvo]
+        filtro = filtro_cargo(tipo, alvo, falhas)
+        aviso = CARGO_JUNTO if filtro is None or filtro[2] else None
     argv = montar_argv(config, tipo, alvo, falhas)
     if so_argv:
         return {"argv": argv, "hash": hash_de(conteudo), "aviso": aviso}
@@ -854,9 +1172,15 @@ def cmd_rodar(raiz: Path, tipo: str, alvo: str | None, hash_: str | None, so_arg
     try:
         limpar_saidas(config, raiz)
         comeco = time.monotonic()
-        codigo, saida, esgotado = rodar_processo(argv, raiz)
+        # Sem isto, e com o stdin vazio, o cargo-llvm-cov instalaria o llvm-tools sem perguntar.
+        ambiente = {"CARGO_LLVM_COV_SETUP": "no"} if runner == "cargo" else None
+        codigo, saida, esgotado = rodar_processo(argv, raiz, ambiente)
         duracao = int((time.monotonic() - comeco) * 1000)
-        testes = ler_resultado(config, raiz, saida)
+        testes = ler_resultado(config, raiz, saida, codigo, esgotado)
+        if runner == "cargo":
+            saida = saida_cargo(_ANSI.sub("", saida))
+            if tipo in ("arquivo", "falhados") and not esgotado:
+                aviso = aviso_cargo(tipo, alvo, falhas, testes) or aviso
         cobertura = None
         if tipo == "cobertura":
             cobertura = ler_cobertura(config, raiz)
@@ -902,6 +1226,13 @@ def lentos(execucoes: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
     com_tempo = [t for t in ultima["testes"] if t.get("ms") is not None and t.get("estado") != "pulado"]
     com_tempo.sort(key=lambda t: -t["ms"])
     return [{"arquivo": t["arquivo"], "nome": t["nome"], "ms": t["ms"]} for t in com_tempo[:MAX_LENTOS]]
+
+
+def lentos_sem_tempo(execucoes: list[dict[str, Any]]) -> bool:
+    """A última `todos` rodou testes, e o runner não disse o tempo de nenhum."""
+    ultima = next((e for e in reversed(execucoes) if e.get("tipo") == "todos"), None)
+    rodaram = [t for t in ultima["testes"] if t.get("estado") != "pulado"] if ultima else []
+    return bool(rodaram) and all(t.get("ms") is None for t in rodaram)
 
 
 def instaveis(execucoes: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -967,16 +1298,25 @@ def cenarios_de(texto: str, delta: bool) -> list[str]:
     return list(dict.fromkeys(nomes))
 
 
+def _so_palavras(texto: str) -> str:
+    """Sem acentos, e com `_`, espaços e pontuação iguais: um cenário e um nome de função (cargo, D9)."""
+    sem_acentos = "".join(c for c in unicodedata.normalize("NFD", texto.casefold()) if not unicodedata.combining(c))
+    return re.sub(r"[\W_]+", " ", sem_acentos).strip()
+
+
 def specs_painel(raiz: Path, execucoes: list[dict[str, Any]]) -> dict[str, Any]:
     base = raiz / "openspec"
     if not base.is_dir():
         return {"existe": False, "completa": False, "linhas": []}
-    completa = next((e for e in reversed(execucoes) if e.get("tipo") in COMPLETAS), None)
-    titulos = [normalizar(t["nome"]) for t in completa["testes"]] if completa else []
+    completa = next((e for e in reversed(execucoes) if e.get("tipo") in COMPLETAS and not e.get("sem_resultado")), None)
+    do_cargo = completa is not None and completa.get("runner") == "cargo"
+    reduzir = _so_palavras if do_cargo else normalizar
+    nomes_testes = [t["nome"] for t in completa["testes"] if t["nome"] not in SINTETICAS] if completa else []
+    titulos = [reduzir(n.split("::")[-1] if do_cargo else n) for n in nomes_testes]
 
     def coberto(cenario: str) -> bool:
-        alvo = normalizar(cenario)
-        return any(t.startswith(alvo) for t in titulos)
+        alvo = reduzir(cenario)
+        return alvo != "" and any(t.startswith(alvo) for t in titulos)
 
     linhas = []
     for spec in sorted((base / "specs").glob("**/spec.md")):
@@ -1022,6 +1362,7 @@ def cmd_painel(raiz: Path) -> dict[str, Any]:
         "ultima": _resumo(execucoes[-1] if execucoes else None),
         "cobertura": cobertura_painel(execucoes),
         "lentos": lentos(execucoes),
+        "lentos_sem_tempo": lentos_sem_tempo(execucoes),
         "instaveis": instaveis(execucoes),
         "specs": specs_painel(raiz, execucoes),
     }

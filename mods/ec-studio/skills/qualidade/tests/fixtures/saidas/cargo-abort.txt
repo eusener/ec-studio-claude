@@ -1,0 +1,57 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+   Compiling aborta v0.1.0 (/projeto)
+{"reason":"compiler-artifact","package_id":"path+file:///projeto#0.1.0","manifest_path":"/projeto/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"aborta","src_path":"/projeto/src/lib.rs","edition":"2024","doc":true,"doctest":true,"test":true},"profile":{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":false},"features":[],"filenames":["/projeto/target/debug/build/aborta/b7ed00cd921c72a5/out/libaborta-b7ed00cd921c72a5.rlib","/projeto/target/debug/build/aborta/b7ed00cd921c72a5/out/libaborta-b7ed00cd921c72a5.rmeta"],"executable":null,"fresh":false}
+{"reason":"compiler-artifact","package_id":"path+file:///projeto#0.1.0","manifest_path":"/projeto/Cargo.toml","target":{"kind":["test"],"crate_types":["bin"],"name":"proprio","src_path":"/projeto/tests/proprio.rs","edition":"2024","doc":false,"doctest":false,"test":true},"profile":{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":true},"features":[],"filenames":["/projeto/target/debug/build/aborta/a67c5865b2ca0768/out/proprio-a67c5865b2ca0768"],"executable":"/projeto/target/debug/build/aborta/a67c5865b2ca0768/out/proprio-a67c5865b2ca0768","fresh":false}
+{"reason":"compiler-artifact","package_id":"path+file:///projeto#0.1.0","manifest_path":"/projeto/Cargo.toml","target":{"kind":["test"],"crate_types":["bin"],"name":"proprio_ok","src_path":"/projeto/tests/proprio_ok.rs","edition":"2024","doc":false,"doctest":false,"test":true},"profile":{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":true},"features":[],"filenames":["/projeto/target/debug/build/aborta/c56e64c6bc8c40c7/out/proprio_ok-c56e64c6bc8c40c7"],"executable":"/projeto/target/debug/build/aborta/c56e64c6bc8c40c7/out/proprio_ok-c56e64c6bc8c40c7","fresh":false}
+{"reason":"compiler-artifact","package_id":"path+file:///projeto#0.1.0","manifest_path":"/projeto/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"aborta","src_path":"/projeto/src/lib.rs","edition":"2024","doc":true,"doctest":true,"test":true},"profile":{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":true},"features":[],"filenames":["/projeto/target/debug/build/aborta/82579afabf5e0d2e/out/aborta-82579afabf5e0d2e"],"executable":"/projeto/target/debug/build/aborta/82579afabf5e0d2e/out/aborta-82579afabf5e0d2e","fresh":false}
+{"reason":"compiler-artifact","package_id":"path+file:///projeto#0.1.0","manifest_path":"/projeto/Cargo.toml","target":{"kind":["test"],"crate_types":["bin"],"name":"falha_e_aborta","src_path":"/projeto/tests/falha_e_aborta.rs","edition":"2024","doc":false,"doctest":false,"test":true},"profile":{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":true},"features":[],"filenames":["/projeto/target/debug/build/aborta/0cdea60ec00e97b9/out/falha_e_aborta-0cdea60ec00e97b9"],"executable":"/projeto/target/debug/build/aborta/0cdea60ec00e97b9/out/falha_e_aborta-0cdea60ec00e97b9","fresh":false}
+{"reason":"build-finished","success":true}
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.34s
+     Running unittests src/lib.rs (target/debug/build/aborta/82579afabf5e0d2e/out/aborta-82579afabf5e0d2e)
+
+running 2 tests
+test passa_antes ... ok
+error: test failed, to rerun pass `--lib`
+
+Caused by:
+  process didn't exit successfully: `/projeto/target/debug/build/aborta/82579afabf5e0d2e/out/aborta-82579afabf5e0d2e` (signal: 6, SIGABRT: process abort signal)
+     Running tests/falha_e_aborta.rs (target/debug/build/aborta/0cdea60ec00e97b9/out/falha_e_aborta-0cdea60ec00e97b9)
+
+running 2 tests
+test a_falha ... FAILED
+error: test failed, to rerun pass `--test falha_e_aborta`
+
+Caused by:
+  process didn't exit successfully: `/projeto/target/debug/build/aborta/0cdea60ec00e97b9/out/falha_e_aborta-0cdea60ec00e97b9` (signal: 6, SIGABRT: process abort signal)
+     Running tests/proprio.rs (target/debug/build/aborta/a67c5865b2ca0768/out/proprio-a67c5865b2ca0768)
+meu harness
+error: test failed, to rerun pass `--test proprio`
+
+Caused by:
+  process didn't exit successfully: `/projeto/target/debug/build/aborta/a67c5865b2ca0768/out/proprio-a67c5865b2ca0768` (exit status: 3)
+     Running tests/proprio_ok.rs (target/debug/build/aborta/c56e64c6bc8c40c7/out/proprio_ok-c56e64c6bc8c40c7)
+meu harness ok
+   Doc-tests aborta
+
+running 4 tests
+test src/lib.rs - a (line 13) ... ignored
+test src/lib.rs - a (line 10) - compile ... ok
+test src/lib.rs - a (line 1) ... ok
+test src/lib.rs - a (line 7) - should panic ... ok
+
+test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+test src/lib.rs - a (line 4) - compile fail ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+all doctests ran in 0.21s; merged doctests compilation took 0.18s
+error: 3 targets failed:
+    `--lib`
+    `--test falha_e_aborta`
+    `--test proprio`

@@ -266,19 +266,28 @@ Sem `manual_tecnico/`, a sub-aba diz `Este projeto não tem Manual Técnico` e o
 
 A aba Testes (`6`, ou `ctrl+x 6` do prompt) roda a suíte do projeto aberto e guarda cada execução em `qualidade/`, na raiz do git. Quem chama o runner é o script da skill `ec-studio:qualidade`, que vem com o plugin e também responde perguntas sobre a última execução no chat. A aba precisa do `python3` (3.9 ou mais novo).
 
-**O runner.** Ao abrir a aba num projeto sem `qualidade/config.json`, o painel detecta o runner pela raiz, nesta ordem: `claude plugin test` (há `.claude-plugin/plugin.json`), Pest, PHPUnit, Vitest, Jest, pytest e `go test`. Ele grava o `qualidade/config.json` e um `qualidade/.gitignore` com `tmp/`. Sem nenhum desses marcadores, nada é gravado, e a aba diz `nenhum runner de testes reconhecido: crie qualidade/config.json com o comando`. O config é editável, e o painel não detecta de novo enquanto ele existe:
+**O runner.** Ao abrir a aba num projeto sem `qualidade/config.json`, o painel detecta o runner pela raiz, nesta ordem: `claude plugin test` (há `.claude-plugin/plugin.json`), Pest, PHPUnit, Vitest, Jest, pytest, `go test` e `cargo test` (há `Cargo.toml`). Ele grava o `qualidade/config.json` e um `qualidade/.gitignore` com `tmp/`. Sem nenhum desses marcadores, nada é gravado, e a aba diz `nenhum runner de testes reconhecido: crie qualidade/config.json com o comando`. O config é editável, e o painel não detecta de novo enquanto ele existe:
 
 | Campo | O que é |
 | --- | --- |
-| `runner` | `claude-plugin`, `pest`, `phpunit`, `vitest`, `jest`, `pytest` ou `go` |
-| `formato` | o formato do resultado: `junit`, `jest-json`, `go-json` ou `bun-texto` |
+| `runner` | `claude-plugin`, `pest`, `phpunit`, `vitest`, `jest`, `pytest`, `go` ou `cargo` |
+| `formato` | o formato do resultado: `junit`, `jest-json`, `go-json`, `bun-texto` ou `cargo-texto` |
 | `comando` | o argv que roda a suíte, sem shell |
 | `args_resultado` | o argv que faz o runner gravar o resultado em `{res}` |
 | `comando_cobertura` | o argv da suíte com cobertura (sem ele, `c` não roda) |
 | `args_cobertura` | o argv que grava a cobertura em `{cov}` |
-| `formato_cobertura` | `clover`, `json-summary`, `pytest-cov` ou `go-cover` |
+| `formato_cobertura` | `clover`, `json-summary`, `pytest-cov`, `go-cover` ou `lcov` |
 
 O argv é `comando` + `args_resultado`; no `c`, `comando_cobertura` + `args_resultado` + `args_cobertura`. O filtro de `a` ou `x` entra no fim. Um config que não é JSON válido, ou sem `comando` e `formato`, aparece como `qualidade/config.json inválido: <erro>`, e nada roda.
+
+**Rust.** Com o `cargo test`, `t` roda todos os pacotes do workspace e mostra os testes unitários, os de integração e os doctests, cada um no arquivo do seu módulo. Um alvo que aborta aparece como a falha `(o alvo terminou sem resultado)`. Algumas diferenças dos outros runners:
+
+- O que o `comando` traz a partir do primeiro `--` vai para o binário de teste; os outros argumentos entram antes dele.
+- `a` e `x` rodam só os pacotes envolvidos. O cargo não filtra um doctest sozinho nem a raiz de um crate: nesses casos rodam outros testes junto, e a aba avisa `o cargo não separa esses testes: rodaram outros junto`. Um teste que não existe mais também vira aviso.
+- `c` precisa do `cargo-llvm-cov` (testado com a versão 0.9.4) e do componente `llvm-tools` do rustup. O painel diz o que falta e não instala nada. Os doctests não rodam com cobertura, então um `x` logo depois de um `c` não repete um doctest que falhava antes.
+- O `cargo test` estável não informa o tempo de cada teste: a sub-aba Lentos diz isso, e só lista os instáveis.
+- Na sub-aba Specs, um teste se liga ao cenário pelo nome da função: `lote_com_filtro` cobre `Lote com filtro`, sem distinguir acentos nem pontuação.
+- A primeira compilação de um projeto grande pode passar dos 10 minutos. Rode `cargo test --no-run` antes, no terminal.
 
 **A aprovação.** Um config que o painel não gravou (veio num clone, por exemplo) ou que mudou desde a última vez pede dois toques: o primeiro mostra `rodar <argv completo>? t de novo confirma`, e o segundo aprova e roda. A aprovação fica neste computador, fora do repositório, pelo hash do arquivo: os 20 hashes mais recentes de cada projeto. Se o config mudar entre o segundo toque e o começo da execução, nada roda, e a aba diz `o config mudou desde a confirmação`.
 
@@ -289,7 +298,7 @@ Roda uma execução por vez no projeto, contando todas as sessões, com no máxi
 **As sub-abas.** `[` e `]` trocam entre elas.
 
 - **Execução**: `<p> passaram · <f> falharam · <s> pulados · <duração>` e os arquivos de teste, primeiro os que têm falha. `l` abre os testes do arquivo, e o cursor num teste que falhou mostra a primeira linha da falha. Um comando que sai com erro sem resultado mostra `o comando saiu com <código> sem resultado` e as primeiras linhas da saída.
-- **Cobertura**: a cobertura de linhas (`72,6% das linhas · +1,2 pp`, comparada com a execução com cobertura anterior só quando o runner e o argv são os mesmos; senão, `sem comparação: o comando mudou`) e os arquivos do menos coberto para o mais, com as linhas sem cobertura do arquivo do cursor. Sem a ferramenta de cobertura, a aba diz o que instalar: xdebug ou pcov (Pest e PHPUnit), `@vitest/coverage-v8`, pytest-cov. Com uma causa que ela não reconhece, diz `o comando não gravou a cobertura` e mostra o começo da saída.
+- **Cobertura**: a cobertura de linhas (`72,6% das linhas · +1,2 pp`, comparada com a execução com cobertura anterior só quando o runner e o argv são os mesmos; senão, `sem comparação: o comando mudou`) e os arquivos do menos coberto para o mais, com as linhas sem cobertura do arquivo do cursor. Sem a ferramenta de cobertura, a aba diz o que instalar: xdebug ou pcov (Pest e PHPUnit), `@vitest/coverage-v8`, pytest-cov, cargo-llvm-cov ou llvm-tools. Com uma causa que ela não reconhece, diz `o comando não gravou a cobertura` e mostra o começo da saída.
 - **Lentos**: os 10 testes mais lentos da última execução de todos (a com cobertura fica de fora) e, embaixo, os instáveis: os que trocaram de resultado pelo menos duas vezes nas 10 execuções completas mais recentes, com quantas vezes passaram e falharam.
 - **Specs**: cada spec principal e cada change ativa do OpenSpec com `<k> de <n> cenários com teste`; `l` lista os sem teste. Um cenário tem teste quando o título de algum teste da última execução completa começa com o nome dele, sem distinguir maiúsculas nem a forma dos acentos. Sem OpenSpec, a sub-aba diz `este projeto não usa OpenSpec`.
 

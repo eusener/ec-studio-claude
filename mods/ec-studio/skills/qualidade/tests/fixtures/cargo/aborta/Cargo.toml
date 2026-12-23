@@ -1,0 +1,12 @@
+[package]
+name = "aborta"
+version = "0.1.0"
+edition = "2024"
+
+[[test]]
+name = "proprio"
+harness = false
+
+[[test]]
+name = "proprio_ok"
+harness = false

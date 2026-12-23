@@ -628,6 +628,8 @@ export type TestsPanel = {
   } | null
   /** null: no run of every test yet. */
   lentos: { arquivo: string; nome: string; ms: number }[] | null
+  /** The last run of every test ran some, and the runner (cargo) times none of them. */
+  lentos_sem_tempo: boolean
   instaveis: { arquivo: string; nome: string; passou: number; falhou: number }[]
   specs: {
     existe: boolean

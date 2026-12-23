@@ -63,6 +63,7 @@ const panelOf = (change: Partial<TestsPanel> = {}): TestsPanel => ({
     { arquivo: LOGIN, nome: 'login lento', ms: 4200 },
     { arquivo: 'tests/Feature/AlphaTest.php', nome: 'passa 1', ms: 900 },
   ],
+  lentos_sem_tempo: false,
   instaveis: [],
   specs: { existe: false, completa: false, linhas: [] },
   ...change,
@@ -562,6 +563,16 @@ test('Sem execução completa: Lentos says no full run yet', async ($, on) => {
 
   await ui.press({ key: 'tsub-slow' })
   expect(await allText(ui)).toContain('nenhuma execução completa ainda: t roda todos os testes')
+  await ui.unmount()
+})
+
+test('Runner sem tempo por teste: Lentos says so, and the unstable ones stay below', async ($, on) => {
+  const w = testsWorld(on, panelOf({ lentos: [], lentos_sem_tempo: true, instaveis: [{ arquivo: 'src/calc.rs', nome: 'calc::tests::soma', passou: 7, falhou: 3 }] }))
+  const ui = await testsTabOf($, w)
+
+  await ui.press({ key: 'tsub-slow' })
+  expect(await allText(ui)).toContain('o runner não informa o tempo de cada teste')
+  expect(await buttonText(ui, 'flaky:0')).toContain('calc::tests::soma · 7 passaram · 3 falharam')
   await ui.unmount()
 })
 
