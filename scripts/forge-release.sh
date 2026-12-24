@@ -20,22 +20,27 @@ shopt -s extglob
 MOD=ec-studio
 DIR=mods/$MOD
 
+# Os scripts rodam no bash 3.2 do macOS: nada de ${x,,} nem de `case` com `x)` dentro de $( ).
+lower() { printf %s "$1" | tr A-Z a-z; }
+
 # where <url>: imprime "host<TAB>caminho<TAB>ssh|web", com a normalização do
 # painel (forge/detect.ts): minúsculas, sem usuário, porta só no HTTP(S) e
 # quando não é a padrão, sem `.git` no fim. Nada para um caminho local.
 where() {
   local url=$1 scheme host port path
   if [[ $url =~ ^(https?|ssh|git)://([^@/]*@)?([^/:]+)(:([0-9]+))?/(.+)$ ]]; then
-    scheme=${BASH_REMATCH[1],,} host=${BASH_REMATCH[3],,} port=${BASH_REMATCH[5]} path=${BASH_REMATCH[6]}
+    scheme=${BASH_REMATCH[1]} host=${BASH_REMATCH[3]} port=${BASH_REMATCH[5]} path=${BASH_REMATCH[6]}
+    scheme=$(lower "$scheme")
     if [[ $scheme == http* && -n $port && ! ( $scheme == https && $port == 443 ) && ! ( $scheme == http && $port == 80 ) ]]; then
       host=$host:$port
     fi
     [[ $scheme == http* ]] && kind=web || kind=ssh
   elif [[ $url =~ ^([^@/]+@)?([^/:]+):([^/].*)$ ]]; then
-    host=${BASH_REMATCH[2],,} path=${BASH_REMATCH[3]} kind=ssh
+    host=${BASH_REMATCH[2]} path=${BASH_REMATCH[3]} kind=ssh
   else
     return 1
   fi
+  host=$(lower "$host")
   path=${path%%+(/)}; path=${path%.git}; path=${path%.GIT}; path=${path##+(/)}
   printf '%s\t%s\t%s\n' "$host" "$path" "$kind"
 }
@@ -94,7 +99,7 @@ url=$(git remote get-url origin 2> /dev/null) || warn "o repositório não tem r
 w=$(where "$url") || warn "o origin ($url) não é de um provedor"
 IFS=$'\t' read -r host path how <<< "$w"
 kind=$(kind_of "$host" "$how" | head -n 1)
-cli=$(case $kind in github) echo gh ;; gitlab) echo glab ;; gitea) echo tea ;; esac)
+case $kind in github) cli=gh ;; gitlab) cli=glab ;; gitea) cli=tea ;; *) cli="" ;; esac
 [ -z "$kind" ] || command -v "$cli" > /dev/null || warn "falta o $cli para o $host" "instale o $cli e rode: $0 $tag $prev"
 
 case $kind in
@@ -111,7 +116,7 @@ case $kind in
     IFS=$'\t' read -r login prefix <<< "$login"
     repo=$path
     [ -n "${prefix%/}" ] && repo=${path#"${prefix%/}/"}
-    [ -n "$login" ] || warn "o tea não tem login em $host" "tea login add --url $(case $url in http://*) echo http ;; *) echo https ;; esac)://$host && $0 $tag $prev"
+    [ -n "$login" ] || warn "o tea não tem login em $host" "tea login add --url $(case $url in (http://*) echo http ;; (*) echo https ;; esac)://$host && $0 $tag $prev"
     cmd=(tea releases create --login "$login" --repo "$repo" --tag "$tag" --title "$title" --note "$notes")
     exists=(tea_release_exists "$login" "$repo" "$tag")
     ;;

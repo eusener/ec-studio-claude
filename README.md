@@ -147,7 +147,7 @@ Na máquina onde o mod é editado:
 
 Regras do `scripts/release.sh [patch|minor|major] [-m "mensagem"]`:
 
-- **Etapas.** O script valida, roda os testes e confere a documentação (`node scripts/check-docs.mts`). Depois sobe a versão em `plugin.json`, commita, cria a tag `ec-studio-v<versão>`, faz o push e atualiza a cópia instalada nesta máquina.
+- **Etapas.** O script roda as conferências do `scripts/check.sh`, as mesmas do [CI](#ci): valida o plugin, roda os testes do mod, confere a documentação e testa os scripts. Depois sobe a versão em `plugin.json`, commita, cria a tag `ec-studio-v<versão>`, faz o push e atualiza a cópia instalada nesta máquina.
 - **Página de release.** Por último, `scripts/forge-release.sh` cria a página da release no provedor do `origin`, pelo `gh` (GitHub), `glab` (GitLab) ou `tea` (Gitea e Forgejo), com os assuntos dos commits do mod desde a tag anterior como notas. O provedor sai do host: `github.com` e `gitlab.com` pelo nome; outro host pela variável `EC_FORGE` (`gitlab` ou `gitea`), ou pelo login que só um dos CLIs tem nele. Se não der (CLI ausente, host desconhecido, release já existente, erro do CLI), o script avisa, mostra o comando para criá-la à mão e sai com 0: a tag já está no remoto. Para criar só a página de uma tag já publicada: `scripts/forge-release.sh <tag> [<tag-anterior>]`.
 - **Falha.** Se a validação, um teste ou a documentação falhar, o script para antes de mexer na versão.
 - **Branch e o que entra.** Só roda no branch `main`. Publica quando há mudança não commitada em `mods/ec-studio/`, e o commit leva só essa pasta. Também publica quando o mod mudou desde a última tag.
@@ -159,3 +159,16 @@ Os scripts têm um teste próprio, num `HOME` temporário com um `claude` falso:
 ```
 scripts/test-scripts.sh
 ```
+
+## CI
+
+O GitHub Actions roda o `scripts/check.sh` no Linux e no macOS em cada push no `main`, em cada pull request e à mão (`.github/workflows/ci.yml`). Ele não usa segredos nem o login do Claude, e não publica nada.
+
+Para rodar as mesmas conferências na sua máquina, com `claude`, `node` 24, `jq`, `git` e `python3`:
+
+```
+scripts/check.sh
+```
+
+- **Versão do Claude Code.** O CI instala a que está em `.github/claude-code-version`, e não a mais recente. Para mudar, troque o número, rode `scripts/check.sh` com essa versão instalada e faça o commit.
+- **Num fork.** O Actions vem desligado: o dono o liga na aba **Actions** do fork. Depois disso, dá para disparar à mão com `gh workflow run ci.yml`.

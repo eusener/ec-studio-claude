@@ -1,0 +1,51 @@
+# As conferências do scripts/check.sh, as mesmas do scripts/release.sh, no
+# Linux e no macOS. Sem segredos, sem login do Claude e sem escrita.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Um push novo no pull request cancela a execução anterior dele; no main, cada uma termina.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Conferências (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    env:
+      # A versão é a de .github/claude-code-version: sem isto, o claude poderia se atualizar no meio.
+      DISABLE_AUTOUPDATER: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Instalar o Claude Code na versão anotada
+        shell: bash
+        run: |
+          curl -fsSL https://claude.ai/install.sh | bash -s -- "$(cat .github/claude-code-version)"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Conferir a versão instalada
+        shell: bash
+        run: |
+          claude --version
+          claude --version | grep -qF "$(cat .github/claude-code-version) "
+      # O /bin/bash do macOS é o 3.2, o que o mod promete suportar.
+      - name: Rodar as conferências
+        shell: bash
+        run: /bin/bash scripts/check.sh

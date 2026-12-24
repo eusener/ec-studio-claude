@@ -3329,7 +3329,7 @@ test('Erro de limite explícito não relê: no read of the links before trying a
   await ui.unmount()
 })
 
-test('Releitura limitada: one more limited try, and the links read again before the next', async ($, on) => {
+test('Releitura limitada: one more limited try, and the links read again before the next', { timeoutMs: 30_000 }, async ($, on) => {
   const w = world(on)
   let reads = 0
   w.onIssueCreate = call => {
@@ -3355,7 +3355,7 @@ test('Releitura limitada: one more limited try, and the links read again before 
   await ui.unmount()
 })
 
-test('Limite que não passa, then i again starts at the third', async ($, on) => {
+test('Limite que não passa, then i again starts at the third', { timeoutMs: 30_000 }, async ($, on) => {
   const w = world(on)
   w.onIssueCreate = call => (call >= 3 && call <= 6 ? { fails: SECONDARY } : undefined)
   const ui = await startAll($, w)

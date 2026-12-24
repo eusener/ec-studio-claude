@@ -42,14 +42,8 @@ if [ -z "$(git status --porcelain -- "$dir")" ]; then
   fi
 fi
 
-echo "› validando $MOD"
-claude plugin validate "$dir" > /dev/null || { claude plugin validate "$dir"; exit 1; }
-echo "› testando $MOD"
-claude plugin test "$dir"
-echo "› conferindo a documentação"
-node scripts/check-docs.mts
-echo "› testando os scripts do plugin"
-scripts/test-scripts.sh
+# As mesmas conferências do CI: param aqui, antes de tocar na versão.
+scripts/check.sh
 
 old=$(jq -r .version "$manifest")
 IFS=. read -r major minor patch <<< "$old"

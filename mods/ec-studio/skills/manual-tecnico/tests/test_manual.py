@@ -20,7 +20,8 @@ class Fixture(unittest.TestCase):
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
-        self.tmp = Path(self._tmp.name)
+        # O caminho real, como o manual.py o devolve: no macOS, /var é um link para /private/var.
+        self.tmp = Path(self._tmp.name).resolve()
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
